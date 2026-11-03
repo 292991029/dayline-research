@@ -1,0 +1,29 @@
+schema_version = "1.0"
+definition_version = "technical-v1-draft"
+confirmation_status = "draft-not-confirmed-by-user"
+proposal_file = "docs/RESEARCH_AGREEMENT.md"
+
+[daily]
+sma_periods = [5, 10, 20, 60, 120, 250]
+relative_return_sessions = [20, 60]
+rsi_period = 14
+rsi_smoothing = "wilder"
+atr_period = 14
+atr_smoothing = "wilder"
+macd_periods = [12, 26, 9]
+macd_histogram_multiplier = 2
+volume_baseline_sessions = 20
+volume_baseline_excludes_current = true
+missing_policy = "null-with-reason"
+
+[weekly]
+sma_periods = [10, 20]
+relative_return_weeks = [4, 12]
+partial_week_policy = "context-only"
+
+[calculation]
+relative_strength_method = "price-return-percentage-point-difference"
+ema_seed = "first-observation"
+wilder_seed = "simple-average-of-first-period"
+prewarm = "all-available-history-with-minimum-history-gate"
+rounding = "presentation-only"

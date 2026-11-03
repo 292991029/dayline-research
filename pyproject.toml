@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dayline-research"
+version = "0.1.0"
+description = "Local daily/weekly technical research and reproducible offline backtests"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+research = ["numpy>=2.2,<3", "pandas>=2.2,<3", "scipy>=1.16,<2", "matplotlib>=3.9,<4"]
+desktop = ["PySide6>=6.8,<7", "numpy>=2.2,<3", "pandas>=2.2,<3", "scipy>=1.16,<2"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.dayline-research]
+stage = "offline-research-review"
+schema-version = "1.0"
+
+[tool.setuptools.package-data]
+"dayline_research.desktop" = ["icons/*.svg"]

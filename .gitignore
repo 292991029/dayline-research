@@ -1,0 +1,42 @@
+# Private configuration and credentials
+.env
+.env.*
+*.local.*
+*.pem
+*.key
+*.p12
+*.pfx
+**/*deepseek*
+config/project.toml
+config/desktop-paths.json
+config/integrations.toml
+config/macro.toml
+AGENTS.md
+PROJECT_PLAN.md
+# Runtime data, holdings, notes, reports and backups
+var/
+data/
+market-data/
+backups/
+logs/
+reports/
+*.db
+*.sqlite*
+*.zip
+*.gz
+*.log
+*.png
+*.jpg
+# Local Python/build/editor files
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+runtime/
+.pytest_cache/
+.ruff_cache/
+.idea/
+.vscode/
+build/
+dist/

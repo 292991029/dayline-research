@@ -1,0 +1,26 @@
+schema_version = "1.0"
+version = "weekly-research-v1-draft"
+enabled = false
+evaluation_policy = "as-of-only"
+weekly_plan_conditions = "freeze-and-version"
+
+[[groups]]
+id = "trend-pullback"
+label = "趋势中的回调"
+enabled = false
+status = "predicate-specification-pending"
+requires = ["verified-price-basis", "complete-week", "benchmark-alignment"]
+
+[[groups]]
+id = "range-breakout"
+label = "整理后的突破"
+enabled = false
+status = "predicate-specification-pending"
+requires = ["prior-defined-range", "close-confirmation", "volume-baseline"]
+
+[[groups]]
+id = "relative-strength"
+label = "相对强势观察"
+enabled = false
+status = "predicate-specification-pending"
+requires = ["benchmark-alignment", "sufficient-history"]

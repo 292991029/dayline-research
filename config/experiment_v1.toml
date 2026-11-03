@@ -1,0 +1,18 @@
+# Frozen before model fitting. Research sample is not the user's production watchlist.
+experiment_id = "longonly_v1"
+train_end = 20231231
+validation_start = 20240101
+validation_end = 20241231
+test_start = 20250101
+stock_sample_size = 256
+sample_seed = "dayline-v1-before-results"
+horizons = [10, 20, 30]
+l2_penalties = [0.01, 0.1, 1.0]
+probability_thresholds = [0.50, 0.55, 0.60]
+slots = 10
+initial_cash = 1000000.0
+commission = 0.0003
+minimum_commission = 5.0
+slippage = 0.0005
+stock_transfer_fee = 0.00001
+etf_codes = ["510050", "510300", "510500", "512100", "512000", "512800", "512660", "512760", "515000", "515050", "515700", "516160", "588000", "588080", "159915", "159919", "159922", "159949", "159928", "159995", "159901", "159902"]
