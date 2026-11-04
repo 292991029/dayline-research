@@ -51,9 +51,30 @@ def main():
     window.chart.set_range(60);app.processEvents()
     assert len(window.chart.visible_rows())==60
     point=window.chart.plot_area.center()
-    wheel=QWheelEvent(point,point,QPoint(0,0),QPoint(0,120),Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.NoScrollPhase,False)
+    wheel=QWheelEvent(point,QPointF(window.chart.mapToGlobal(point.toPoint())),QPoint(0,0),QPoint(0,120),Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.NoScrollPhase,False)
     window.chart.wheelEvent(wheel);app.processEvents();assert len(window.chart.visible_rows())<60
+    # Preserve an old chart receiver while moving the wheel's global position
+    # onto page text, as can happen during a native continuous wheel stream.
+    scroll=window.tabs.widget(0)
+    window.resize(1020,720);app.processEvents()
+    bar=scroll.verticalScrollBar()
+    assert bar.maximum()>0
+    for _ in range(3):
+        bar.setValue(0);app.processEvents()
+        window.chart.set_range(60);app.processEvents()
+        local=QPointF(window.chart.visibleRegion().boundingRect().center())
+        inside=QPointF(window.chart.mapToGlobal(local.toPoint()))
+        zoom=QWheelEvent(local,inside,QPoint(),QPoint(0,120),Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.ScrollBegin,False)
+        QApplication.sendEvent(window.chart,zoom);app.processEvents()
+        count=window.chart.view_count
+        assert count<60 and bar.value()==0
+        outside=QPointF(window.fact_label.mapToGlobal(window.fact_label.rect().center()))
+        page_wheel=QWheelEvent(local,outside,QPoint(),QPoint(0,-120),Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.ScrollUpdate,False)
+        QApplication.sendEvent(window.chart,page_wheel);app.processEvents()
+        assert window.chart.view_count==count and bar.value()>0
+    bar.setValue(0);window.resize(1440,1000);app.processEvents()
     window.chart.set_range(60);app.processEvents()
+    point=window.chart.plot_area.center()
     window.chart.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress,point,point,Qt.MouseButton.LeftButton,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier))
     moved=QPointF(point.x()+100,point.y())
     window.chart.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove,moved,moved,Qt.MouseButton.NoButton,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier))
@@ -85,12 +106,13 @@ def main():
                 path=output/f'{mode}_{size[0]}_{name}.png';assert window.grab().save(str(path));screenshots.append(str(path))
     window.note_editor.setPlainText('正常关闭草稿保留验收')
     window.close();app.processEvents()
-    again=MainWindow(ROOT,output);again.auto_timer.stop()
+    again=MainWindow(ROOT,output)
+    if hasattr(again,'auto_timer'):again.auto_timer.stop()
     deadline=time.perf_counter()+10
     while (again.jobs or not getattr(again,'displayed_report',None)) and time.perf_counter()<deadline:app.processEvents();time.sleep(.01)
     assert again.note_editor.toPlainText()=='正常关闭草稿保留验收'
     again.close();app.processEvents()
-    result={'sorting_filter_grouping':'passed','comparison_notes_drafts':'passed','chart_zoom_drag_volume':'passed',
+    result={'sorting_filter_grouping':'passed','comparison_notes_drafts':'passed','chart_zoom_drag_volume':'passed','wheel_hover_page_routing':'passed',
             'themes_and_sizes':'passed','legacy_report_compatibility':'passed','formal_watchlist_untouched':True,'screenshots':screenshots}
     (output/'acceptance.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),'utf8')
     print(json.dumps(result,ensure_ascii=False))

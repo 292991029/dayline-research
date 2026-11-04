@@ -151,11 +151,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         if geometry:self.resize(*geometry)
         self.refresh_watches()
         QTimer.singleShot(0,self.warm_cache)
-        self.auto_timer=QTimer(self)
-        self.auto_timer.setInterval(60000)
-        self.auto_timer.timeout.connect(self.auto_check)
-        self.auto_timer.start()
-        QTimer.singleShot(1500,self.auto_check)
+        QTimer.singleShot(1500,self.startup_check)
 
     def build(self):
         root=QWidget()
@@ -182,7 +178,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.update_button.setObjectName('primary')
         self.update_button.clicked.connect(self.update_all)
         top.addWidget(self.update_button)
-        self.auto_box=QCheckBox('自动检查本地更新')
+        self.auto_box=QCheckBox('启动时检查本地更新')
         self.auto_box.setChecked(self.store.setting('auto_check',True))
         self.auto_box.toggled.connect(lambda value:self.store.set_setting('auto_check',value))
         top.addSpacing(8)
@@ -201,6 +197,11 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         sub=QLabel('本地日线 · 单边做多参考 · 20日观察 / 30日计划上限 · 手工持仓记录')
         sub.setObjectName('muted')
         outer.addWidget(sub)
+        self.source_version_label=QLabel('行情日期：等待启动检查')
+        self.source_version_label.setWordWrap(True)
+        self.source_version_label.setObjectName('muted')
+        self.source_version_label.setAccessibleName('本地行情数据版本')
+        outer.addWidget(self.source_version_label)
         self.splitter=QSplitter()
         outer.addWidget(self.splitter,1)
         side=QWidget()
@@ -592,6 +593,44 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             self.warm_cache()
             self.status_label.setText(f"本次完成：更新 {summary.get('updated',0)}，跳过 {summary.get('skipped',0)}，失败 {summary.get('failed',0)}。报告与快照已保存。")
         self.submit(lambda progress:Engine(self.project,self.store).run(progress),finished,operation=True)
+
+    def check_source_version(self):
+        from dayline_research.desktop.freshness import inspect_project
+        from dayline_research.desktop.store import atomic_text
+        try:
+            result=inspect_project(self.project,self.store.watches())
+            self.source_version_label.setText(result['message'])
+            self.source_version_label.setToolTip(json.dumps(result,ensure_ascii=False,indent=2))
+            atomic_text(self.store.root/'source_version.json',json.dumps(result,ensure_ascii=False,indent=2))
+            return result
+        except (ValueError,OSError,KeyError,IndexError) as exc:
+            self.source_version_label.setText('行情日期检查失败：'+str(exc))
+            return None
+
+    def startup_check(self):
+        # Source/download freshness is checked once per window launch.
+        # Cached-analysis checks below may also run after adding a watch.
+        result=self.check_source_version()
+        if not result or not result['download_due']:
+            self.auto_check()
+            return
+        if self.busy:
+            self.source_version_label.setText(result['message']+'；分析任务进行中，本次未并发下载')
+            return
+        from dayline_research.desktop.source_update import update_source
+        watches=self.store.watches()
+        self.busy=True
+        self.update_button.setEnabled(False)
+        self.source_version_label.setText('启动检查发现缺日线，后台下载官方单日增量……')
+        def finished(summary):
+            self.busy=False
+            self.update_button.setEnabled(True)
+            self.check_source_version()
+            text=summary['message']+'；'+self.source_version_label.text()
+            if summary['issues']:text+=f"；{len(summary['issues'])}项待核对，详见 source_download.json"
+            self.source_version_label.setText(text)
+            self.auto_check()
+        self.submit(lambda progress:update_source(self.project,watches,self.store.root,progress),finished,operation=True)
 
     def auto_check(self):
         if not self.auto_box.isChecked() or self.busy or self.jobs or not self.store.watches():return

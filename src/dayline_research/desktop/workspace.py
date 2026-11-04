@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QPushButton,QLine
 from dayline_research.desktop.insights import rating_label,evidence,comparison,parse_codes
 from dayline_research.desktop.paths import configure_source,diagnostics
 from dayline_research.desktop.service import candidates
+from dayline_research.desktop.scrolling import ChartRangeSelector
 
 
 class SortItem(QTableWidgetItem):
@@ -34,13 +35,13 @@ class ResearchWorkspace:
         for label,fn in [('批量添加',self.batch_add),('置顶 / 分组',self.edit_watch_meta)]:
             button=QPushButton(label);button.clicked.connect(fn);row.addWidget(button)
         side_layout.insertLayout(5,row)
-        self.chart_range=QComboBox()
+        self.chart_range=ChartRangeSelector()
         for label,value in [('近60根',60),('近120根',120),('近250根',250),('全部已存',500)]:self.chart_range.addItem(label,value)
         self.chart_range.setCurrentIndex(1)
-        self.chart_range.setToolTip('滚轮缩放，按住左键拖动，双击回到近120根；旧报告以已保存数据为限')
+        self.chart_range.setToolTip('光标在图表内时滚轮缩放，移出后滚动页面；左键拖动，双击回到近120根；旧报告以已保存数据为限')
         self.chart_range.currentIndexChanged.connect(lambda _:self.chart.set_range(self.chart_range.currentData()) if self.chart_range.currentData() is not None else None)
         self.chart.rangeChanged.connect(self.sync_chart_range)
-        self.chart.setToolTip('滚轮缩放 · 按住左键拖动 · 双击回到近120根')
+        self.chart.setToolTip('图表内滚轮缩放 · 移出图表滚动页面 · 按住左键拖动 · 双击回到近120根')
         chart_heading.insertWidget(1,self.chart_range)
         self.evidence_button=QPushButton('评级依据')
         self.evidence_button.clicked.connect(self.show_evidence)

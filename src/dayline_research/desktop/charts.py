@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt,QRectF,QPointF,Signal
 from PySide6.QtGui import QColor,QPainter,QPen,QFont
 from PySide6.QtWidgets import QWidget,QApplication
 from dayline_research.desktop.themes import LIGHT
+from dayline_research.desktop.scrolling import scroll_page
 
 class CandleChart(QWidget):
     rangeChanged=Signal(int)
@@ -47,9 +48,14 @@ class CandleChart(QWidget):
         self.update()
 
     def wheelEvent(self,event):
-        if not self.rows:return
+        # Qt can keep delivering an active wheel stream to its original target.
+        # Use the current global position and visible region, not focus or the
+        # original receiver, so leaving the chart restores page scrolling.
+        point=self.mapFromGlobal(event.globalPosition().toPoint())
         steps=event.angleDelta().y()
-        if not steps:return
+        if not self.rows or not self.visibleRegion().contains(point) or not steps:
+            scroll_page(self,event)
+            return
         self.view_count=max(20,min(len(self.rows),round(self.view_count*(.8 if steps>0 else 1.25))))
         if self.view_end is not None:self.view_end=max(self.view_end,min(self.view_count,len(self.rows)))
         self.hover_index=None
