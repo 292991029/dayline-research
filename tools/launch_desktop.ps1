@@ -15,6 +15,9 @@ foreach ($name in @('py', 'python')) {
     }
 }
 # Compatibility with the original workstation; no longer the sole interpreter.
+# BEGIN PATH-REDACTED: DAYLINE_PYTHON; see docs/PATH_REDACTION.md
+# Configure the existing $env:DAYLINE_PYTHON override for your interpreter.
+# END PATH-REDACTED: DAYLINE_PYTHON
 $probe = "import sys,importlib.util;sys.exit(0 if sys.version_info>=(3,11) and all(importlib.util.find_spec(n) for n in ('PySide6','numpy','pandas','scipy')) else 1)"
 foreach ($candidate in $interpreters) {
     if (-not (Test-Path -LiteralPath $candidate.Exe -PathType Leaf)) { continue }

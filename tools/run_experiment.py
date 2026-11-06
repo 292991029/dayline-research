@@ -27,7 +27,9 @@ from dayline_research.research.model import FEATURES, features, fixed_labels, fi
 from dayline_research.research.execution import simulate
 
 OUT = ROOT/'var/research/longonly_v1'
-SOURCE = Path('market-data')
+# BEGIN PATH-REDACTED: TDX_ROOT; see docs/PATH_REDACTION.md
+SOURCE = Path('%TDX_ROOT%')
+# END PATH-REDACTED: TDX_ROOT
 
 
 def save(name: str, value):

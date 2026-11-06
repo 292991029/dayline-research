@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dayline_research.desktop.store import Store,atomic_text
 
-VERSION='desktop_v1_view2'  # Same technical rules; expanded chart snapshot with volume.
+VERSION='desktop_v2_aux2'  # Frozen baseline plus descriptive, unweighted auxiliary evidence.
 TZ=timezone(timedelta(hours=8))
 
 
@@ -37,7 +37,7 @@ def candidates(project: Path, code: str):
     return matches
 
 
-def make_payload(frame,facts,calendar,instrument,replay,previous):
+def make_payload(frame,facts,calendar,instrument,replay,previous,actions=None):
     """All inputs end at this report's date. Prices normalize to raw latest C."""
     date=frame.index[-1]
     f=facts.loc[date]
@@ -83,12 +83,15 @@ def make_payload(frame,facts,calendar,instrument,replay,previous):
                       'ma60':float(ma60.loc[d]) if math.isfinite(ma60.loc[d]) else None,
                       'volume':float(row.volume)})
     events=[str(d.date()) for d in frame.index[(frame.cash_div!=0)|(frame.bonus_ratio!=0)|frame.unsupported]]
+    from dayline_research.research.technical_auxiliary import build_auxiliary
+    auxiliary=build_auxiliary(frame,actions,instrument['kind'],f)
     return {'instrument':instrument['id'],'name':instrument['name'],'code':instrument['code'],'kind':instrument['kind'],
             'data_date':str(date.date()),'version':VERSION,'replay':replay,'rating':rating,'technical_score':score,
             'close':c,'horizon':20,'change':change,'warnings':warnings,
             'features':{k:float(v) for k,v in f.items()},'levels':{'support':support,'resistance':resistance,'stop':stop,'target':target,'atr14':atr},
             'chart':chart,'calendar':[str(d.date()) for d in calendar if d<=date],
-            'action_dates':events,'text_interface':{'enabled':False,'weight':0,'evidence':[]}}
+            'action_dates':events,'auxiliary':auxiliary,
+            'text_interface':{'enabled':False,'weight':0,'evidence':[]}}
 
 
 def markdown(payload):
@@ -96,6 +99,7 @@ def markdown(payload):
     f=p['features']
     level=lambda k:'暂无可靠参考' if p['levels'][k] is None else f"{p['levels'][k]:.3f}"
     warnings='；'.join(p['warnings']) or '本次未发现需要暂停评级的数据异常。'
+    from dayline_research.research.technical_auxiliary import auxiliary_markdown
     return f"""# {p['name']} {p['code']}｜20交易日技术研究
 
 行情日期：{p['data_date']}；方法版本：{p['version']}；记录类型：{'历史补算，不是当时发出的预测' if p['replay'] else '本次实际记录'}。
@@ -126,7 +130,7 @@ ATR14占价格 {f['atr14']:.2%}；相对前20日均量变化 {f['volume_ratio']:
 计划观察20个市场交易日，持仓接近30日需复核。证券T+1，当日新买数量不能当日卖出；价格触发不保证能够成交。日线不能判定同一天先止盈还是先止损。
 
 持仓成本不参与证券本身评级。买入时附带的参考方案单独冻结；后续报告不会覆盖原方案。遇到分红、送转或拆合时，旧方案及手工成本需要核对，不能直接比较不同价格坐标。
-"""
+"""+'\n'+auxiliary_markdown(p.get('auxiliary'))
 
 
 class Engine:
@@ -189,15 +193,17 @@ class Engine:
                     part=frame.loc[:day]
                     if part.volume.iloc[-1]<=0:continue
                     if facts.loc[day].isna().any():continue
-                    current_actions=subset[(subset.date<=int(day.strftime('%Y%m%d')))&subset.category.isin([1,11,12])]
+                    from dayline_research.research.technical_auxiliary import PARAMETERS,VERSION as AUX_VERSION,CAPITAL_CATEGORIES
+                    current_actions=subset[(subset.date<=int(day.strftime('%Y%m%d')))&subset.category.isin([1,11,12,*CAPITAL_CATEGORIES])]
                     snapshot={'instrument':w['id'],'divisor':100 if w['kind']=='stock' else 1000,
                               'raw':json.loads(raw.loc[:day].to_json(orient='table',date_format='iso')),
                               'benchmark':json.loads(benchmark.close.loc[:day].to_json(date_format='iso')),
-                              'actions':json.loads(current_actions.to_json(orient='records'))}
+                              'actions':json.loads(current_actions.to_json(orient='records')),
+                              'auxiliary_method':{'version':AUX_VERSION,'parameters':PARAMETERS}}
                     sha=self.store.snapshot(snapshot)
                     latest=self.store.report(w['id'])
                     if latest and latest['data_date']==str(day.date()) and latest['input_hash']==sha and latest['version']==VERSION:continue
-                    payload=make_payload(part,facts,benchmark.index,w,day<benchmark.index[-1],latest)
+                    payload=make_payload(part,facts,benchmark.index,w,day<benchmark.index[-1],latest,current_actions)
                     if payload['rating']=='暂不评级':
                         self.store.status(w['id'],'待核查','；'.join(payload['warnings']))
                         continue

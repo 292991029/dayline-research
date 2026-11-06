@@ -22,7 +22,9 @@ from dayline_research.research.context import overlay
 from dayline_research.research.learning import ObservationStore
 from dayline_research.domain.symbols import normalize_code
 
-SOURCE=Path('market-data')
+# BEGIN PATH-REDACTED: TDX_ROOT; see docs/PATH_REDACTION.md
+SOURCE=Path('%TDX_ROOT%')
+# END PATH-REDACTED: TDX_ROOT
 EXPERIMENT=ROOT/'var/research/longonly_v1'
 TZ=timezone(timedelta(hours=8))
 

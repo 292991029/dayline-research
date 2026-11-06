@@ -21,6 +21,7 @@ from dayline_research.desktop.positions import position
 from dayline_research.desktop.themes import LIGHT,PALETTES,stylesheet,system_theme
 from dayline_research.desktop.workspace import ResearchWorkspace
 from dayline_research.desktop.insights import rating_label,comparison
+from dayline_research.desktop.auxiliary_view import AuxiliaryView
 
 
 class Signals(QObject):
@@ -122,7 +123,9 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         # Offscreen Qt has no Windows font database. Load installed fonts in
         # memory only; never redistribute or install system font files.
         if 'Microsoft YaHei UI' not in QFontDatabase.families():
-            font=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts/msyh.ttc'
+            # BEGIN PATH-REDACTED: WINDIR; see docs/PATH_REDACTION.md
+            font=Path(os.environ.get('WINDIR','%WINDIR%'))/'Fonts/msyh.ttc'
+            # END PATH-REDACTED: WINDIR
             if font.exists():
                 fid=QFontDatabase.addApplicationFont(str(font))
                 family=QFontDatabase.applicationFontFamilies(fid)
@@ -282,6 +285,15 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.fact_label.setWordWrap(True)
         self.fact_label.setObjectName('muted')
         a.addWidget(self.fact_label)
+        auxiliary_row=QHBoxLayout()
+        self.auxiliary_summary=QLabel('技术辅助：等待新版本分析')
+        self.auxiliary_summary.setWordWrap(True)
+        self.auxiliary_summary.setObjectName('muted')
+        auxiliary_row.addWidget(self.auxiliary_summary,1)
+        self.auxiliary_button=QPushButton('量价与筹码')
+        self.auxiliary_button.clicked.connect(lambda:self.tabs.setCurrentWidget(self.auxiliary_view))
+        auxiliary_row.addWidget(self.auxiliary_button)
+        a.addLayout(auxiliary_row)
         chart_heading=QHBoxLayout()
         chart_title=QLabel('日K走势')
         chart_title.setObjectName('section')
@@ -309,6 +321,8 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         analysis_scroll.setWidgetResizable(True)
         analysis_scroll.setWidget(analysis)
         self.tabs.addTab(analysis_scroll,'技术与K线')
+        self.auxiliary_view=AuxiliaryView()
+        self.tabs.addTab(self.auxiliary_view,'技术辅助')
         self.report_browser=QTextBrowser()
         self.report_browser.setOpenExternalLinks(False)
         self.tabs.addTab(self.report_browser,'完整分析报告')
@@ -375,6 +389,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.setStyleSheet(stylesheet(colors))
         for card in self.quote_cards.values():card.set_colors(colors)
         self.chart.set_colors(colors)
+        self.auxiliary_view.set_colors(colors)
         self.update()
 
     def submit(self,fn,done,operation=False):
@@ -478,6 +493,9 @@ class MainWindow(ResearchWorkspace,QMainWindow):
     def display(self,report):
         self.displayed_report=report
         self.refresh_research_tools(report)
+        self.auxiliary_view.set_payload(report['payload'] if report else None)
+        aux=report['payload'].get('auxiliary') if report else None
+        self.auxiliary_summary.setText('技术辅助：'+(aux['summary'] if aux else '尚无辅助数据，更新分析后另存新版本'))
         if report is None:
             self.rating.setText('等待有效日线分析')
             self.date_label.setText('尚无有效报告；更新全部分析后生成，缺数据时不使用演示结果。')

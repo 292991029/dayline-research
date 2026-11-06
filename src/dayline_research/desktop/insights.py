@@ -54,4 +54,15 @@ def comparison(current, previous):
             lines.append(f"可见区间内前次参考：止损{'曾触及' if hit_stop else '未触及'}；止盈{'曾触及' if hit_target else '未触及'}。日线无法确定盘中先后。")
             if bars[0]['date'] > previous['data_date'] and len(bars) == len(current.get('chart', [])):
                 lines.append('图表窗口未覆盖全部比较区间，触及检查仅针对可见数据。')
+    a,b=previous.get('auxiliary'),current.get('auxiliary')
+    if b:
+        if not a or a.get('version')!=b.get('version'):
+            lines.append('新增技术辅助版本：'+b['summary']+'；旧版缺少同口径数据，不补造历史对比。')
+        else:
+            lines.append('技术辅助：'+a['summary']+' → '+b['summary'])
+            if a['clock']['status']==b['clock']['status']=='available':
+                lines.append('逆时钟：'+a['clock']['latest']['label']+' → '+b['clock']['latest']['label'])
+            if a['indicators']['status']==b['indicators']['status']=='available':
+                lines.append(f"MACD双倍柱 {a['indicators']['macd']['histogram']:+.4f} → {b['indicators']['macd']['histogram']:+.4f}")
+            lines.append('筹码价位受报告日复权坐标、历史范围及栅格影响，请在各自报告内查看。')
     return lines
