@@ -11,7 +11,7 @@ import zlib
 import uuid
 import shutil
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 
@@ -24,6 +24,18 @@ def atomic_text(path: Path, value: str):
     tmp=path.with_name(path.name+'.tmp')
     tmp.write_text(value,'utf8')
     os.replace(tmp,path)
+
+
+def report_predates_trade(report, trade_day):
+    """With a day-only trade, only evidence available before local midnight is provable."""
+    if report['replay'] or report['data_date']>=trade_day:
+        return False
+    try:
+        created=datetime.fromisoformat(report['created_at'])
+        cutoff=datetime.combine(date.fromisoformat(trade_day),time.min,tzinfo=timezone(timedelta(hours=8)))
+        return created.tzinfo is not None and created<cutoff
+    except (TypeError,ValueError):
+        return False
 
 
 class Store:
@@ -172,8 +184,19 @@ class Store:
 
     def plans(self,ident):
         with self.connect() as c:
-            rows=c.execute('SELECT p.* FROM plans p JOIN trades t ON t.id=p.trade_id WHERE p.instrument=? AND t.deleted=0 ORDER BY p.id DESC',(ident,)).fetchall()
-        return [dict(x,payload=json.loads(x['payload'])) for x in rows]
+            rows=c.execute("""SELECT p.*,r.created_at AS report_created_at,r.replay AS report_replay,
+                r.data_date AS report_data_date,t.day AS trade_day FROM plans p
+                JOIN trades t ON t.id=p.trade_id JOIN reports r ON r.id=p.report_id
+                WHERE p.instrument=? AND t.deleted=0 ORDER BY p.id DESC""",(ident,)).fetchall()
+        result=[]
+        for row in rows:
+            item=dict(row,payload=json.loads(row['payload']))
+            item['basis_display']=item['payload']['basis']
+            report={'created_at':row['report_created_at'],'replay':row['report_replay'],'data_date':row['report_data_date']}
+            if item['basis_display']=='买入前已有报告' and not report_predates_trade(report,row['trade_day']):
+                item['basis_display']='录入时参考（历史标签“买入前已有报告”缺少时间依据）'
+            result.append(item)
+        return result
 
     def plan_events(self,plan_id,through):
         with self.connect() as c:
@@ -236,22 +259,59 @@ class Store:
 
     def attach_plan(self,trade_id,ident):
         with self.connect() as c:
-            trade=c.execute('SELECT day FROM trades WHERE id=?',(trade_id,)).fetchone()
-            row=c.execute('SELECT * FROM reports WHERE instrument=? AND data_date<? ORDER BY data_date DESC,id DESC LIMIT 1',(ident,trade['day'])).fetchone()
+            trade=c.execute("SELECT day FROM trades WHERE id=? AND instrument=? AND side='buy' AND deleted=0",(trade_id,ident)).fetchone()
+            if trade is None:raise ValueError('不存在可附带方案的买入记录')
+            candidates=c.execute('SELECT * FROM reports WHERE instrument=? AND data_date<? AND replay=0 ORDER BY data_date DESC,id DESC',(ident,trade['day'])).fetchall()
+            row=next((r for r in candidates if report_predates_trade(r,trade['day'])),None)
             basis='买入前已有报告'
             if row is None:
                 row=c.execute('SELECT * FROM reports WHERE instrument=? ORDER BY data_date DESC,id DESC LIMIT 1',(ident,)).fetchone()
                 basis='录入时参考，不冒充买入时判断'
             if row:
                 payload=json.loads(row['payload'])
-                payload={'basis':basis,'data_date':row['data_date'],'levels':payload['levels'],'rating':payload['rating']}
+                payload={'basis':basis,'data_date':row['data_date'],'levels':payload['levels'],'rating':payload['rating'],
+                         'report_created_at':row['created_at'],'report_replay':bool(row['replay']),
+                         'trade_day':trade['day'],'time_rule':'仅有买入日期；已有报告须早于北京时间买入日00:00，且非历史补算'}
                 c.execute('INSERT INTO plans(trade_id,instrument,report_id,created_at,payload) VALUES (?,?,?,?,?)',
                           (trade_id,ident,row['id'],now_iso(),json.dumps(payload,ensure_ascii=False)))
+
+    def record_quality_event(self,ident,event_date,source_hash,payload):
+        """Append an immutable observation; identical event/input pairs are idempotent."""
+        raw=json.dumps(payload,ensure_ascii=False,sort_keys=True,allow_nan=False)
+        event_id=hashlib.sha256(json.dumps([ident,event_date,source_hash],ensure_ascii=False).encode()).hexdigest()
+        with self.connect() as c:
+            # Also supports a store restored from a pre-v3 backup, without rewriting history.
+            c.execute("""CREATE TABLE IF NOT EXISTS quality_events (
+                id TEXT PRIMARY KEY,instrument TEXT NOT NULL REFERENCES watch(id),event_date TEXT NOT NULL,
+                source_hash TEXT NOT NULL REFERENCES snapshots(hash),observed_at TEXT NOT NULL,payload TEXT NOT NULL)""")
+            old=c.execute('SELECT payload FROM quality_events WHERE id=?',(event_id,)).fetchone()
+            if old and old['payload']!=raw:raise ValueError('不能改写既有异常观察')
+            c.execute('INSERT OR IGNORE INTO quality_events VALUES (?,?,?,?,?,?)',(event_id,ident,event_date,source_hash,now_iso(),raw))
+        return event_id
 
     def outcomes(self,ident):
         with self.connect() as c:
             rows=c.execute('SELECT o.*,r.data_date,r.replay FROM outcomes o JOIN reports r ON r.id=o.report_id WHERE r.instrument=? ORDER BY r.data_date DESC',(ident,)).fetchall()
         return [dict(x,payload=json.loads(x['payload'])) for x in rows]
+
+    def rating_outcomes(self, ident):
+        """Descriptive overlapping observations, grouped by original method and replay."""
+        with self.connect() as c:
+            rows=c.execute("""SELECT r.version,r.replay,r.payload AS report_payload,o.payload
+                FROM outcomes o JOIN reports r ON r.id=o.report_id
+                WHERE r.instrument=? AND r.id=(SELECT MAX(r2.id) FROM reports r2
+                    WHERE r2.instrument=r.instrument AND r2.data_date=r.data_date AND r2.version=r.version)
+                ORDER BY r.data_date""",(ident,)).fetchall()
+        groups={}
+        for row in rows:
+            report=json.loads(row['report_payload']);outcome=json.loads(row['payload'])
+            key=(row['version'],report['rating'],bool(row['replay']))
+            groups.setdefault(key,[]).append(outcome)
+        return [{'version':version,'rating':rating,'replay':replay,'n':len(items),
+                 'positive_rate':sum(x['net_proxy']>0 for x in items)/len(items),
+                 'mean_net_proxy':sum(x['net_proxy'] for x in items)/len(items),
+                 'mean_max_adverse':sum(x['max_adverse'] for x in items)/len(items)}
+                for (version,rating,replay),items in sorted(groups.items())]
 
     def save_outcome(self,report_id,snapshot_hash,payload):
         with self.connect() as c:
@@ -316,7 +376,7 @@ class Store:
                 if 'undone' not in {r[1] for r in src.execute('PRAGMA table_info(trade_audit)')}:
                     src.execute('ALTER TABLE trade_audit ADD COLUMN undone INTEGER NOT NULL DEFAULT 0')
                     src.commit()
-                self.backup(self.root/'backups'/f"before_restore_{datetime.now():%Y%m%d_%H%M%S}.zip")
+                self.backup(self.root/'backups'/f"before_restore_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:8]}.zip")
                 with self.connect() as dest:src.backup(dest)
             finally:src.close()
         self.export_all()

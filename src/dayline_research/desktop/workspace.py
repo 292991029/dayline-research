@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QPushButton,QLineEdit,QComboBox,
     QTableWidget,QTableWidgetItem,QHeaderView,QLabel,QTextBrowser,QPlainTextEdit,QTabWidget,
     QInputDialog,QMessageBox,QFileDialog,QDialog,QFormLayout,QCheckBox,QDialogButtonBox,QSplitter)
-from dayline_research.desktop.insights import rating_label,evidence,comparison,parse_codes
+from dayline_research.desktop.insights import rating_label,rating_summary,evidence,comparison,parse_codes
 from dayline_research.desktop.paths import configure_source,diagnostics
 from dayline_research.desktop.service import candidates
 from dayline_research.desktop.scrolling import ChartRangeSelector
@@ -141,6 +141,8 @@ class ResearchWorkspace:
         p=report['payload'];old=self.previous_report(report)
         if not old:return '首次记录'
         a=old['payload']
+        if a.get('rating_method')!=p.get('rating_method'):
+            return '方法已变更，标签不作趋势升降比较'
         return f"{rating_label(a['rating'])} → {rating_label(p['rating'])}；MA20偏离变化 {(p['features']['ma20_gap']-a['features']['ma20_gap'])*100:+.2f}百分点"
 
     def open_overview_row(self,row,column):
@@ -197,9 +199,14 @@ class ResearchWorkspace:
     def show_evidence(self):
         report=getattr(self,'displayed_report',None)
         if not report:return
-        p=report['payload'];lines=[f"{rating_label(p['rating'])} · 原规则分 {p['technical_score']}/100",'初始50分']
-        lines.extend(f'{name}：{value}，{points:+d}分' for name,value,points in evidence(p))
-        lines.extend(['≥80趋势偏强，≤30趋势偏弱，其余中性。','偏强但价格偏离MA20超过2×ATR14时，显示等待回落。','异常数据可能暂停评级；规则分不是胜率。'])
+        p=report['payload'];lines=[rating_summary(p)]
+        if p.get('rating_method')=='trend_ma20_ma60_v1':
+            lines.extend(f"{name}：{value}，{'满足' if met else '未满足'}" for name,value,met in evidence(p))
+            lines.extend(['斜率、20日变化及偏离提示只作说明，不参与状态判定。', '均线状态与参考价位不对应买卖指令，不表示胜率。'])
+        else:
+            lines.append('历史方法：初始50分；以下加减分仅解释原记录。')
+            lines.extend(f'{name}：{value}，{points:+d}分' for name,value,points in evidence(p))
+            lines.append('历史阈值≥80偏强、≤30偏弱，其余中性；偏离MA20超过2×ATR时等待回落。未经对应留出检验。')
         lines.extend(p.get('warnings',[]));QMessageBox.information(self,'评级依据','\n'.join(lines))
 
     def refresh_research_tools(self,report):

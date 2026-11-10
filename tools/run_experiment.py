@@ -130,6 +130,8 @@ def prepare(cfg):
                          'calendar_sessions': len(calendar), 'gbbq_records': len(acts), 'config': cfg})
     save('universe.json', universe)
     save('data_quality.json', {'assets': quality, 'rejections': rejected})
+    from dayline_research.research.data_quality_review import backlog
+    print(json.dumps({'data_quality_review':backlog(OUT,ROOT/'docs/data_quality_reviews.json',ROOT/'var/desktop/research.sqlite3')},ensure_ascii=False),flush=True)
     print(json.dumps({'phase':'prepare', 'stocks':sum(x['kind']=='stock' for x in universe),
                       'etfs':sum(x['kind']=='etf' for x in universe), 'last':str(calendar[-1].date()),
                       'unsupported':sum(len(x['unsupported_events']) for x in quality['assets']) if isinstance(quality,dict) else sum(len(x['unsupported_events']) for x in quality)}, ensure_ascii=False), flush=True)
@@ -281,4 +283,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('phase',choices=['prepare','fit','test'])
     args = parser.parse_args()
-    globals()[args.phase](config())
+    from dayline_research.research.task_lock import research_lock
+    with research_lock(ROOT,'experiment_'+args.phase):
+        from dayline_research.research.data_quality_review import backlog
+        print(json.dumps({'data_quality_review':backlog(OUT,ROOT/'docs/data_quality_reviews.json',ROOT/'var/desktop/research.sqlite3')},ensure_ascii=False),flush=True)
+        globals()[args.phase](config())

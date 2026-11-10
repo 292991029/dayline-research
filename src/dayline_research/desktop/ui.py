@@ -20,7 +20,7 @@ from dayline_research.desktop.service import Engine,candidates
 from dayline_research.desktop.positions import position
 from dayline_research.desktop.themes import LIGHT,PALETTES,stylesheet,system_theme
 from dayline_research.desktop.workspace import ResearchWorkspace
-from dayline_research.desktop.insights import rating_label,comparison
+from dayline_research.desktop.insights import rating_label,rating_summary,comparison
 from dayline_research.desktop.auxiliary_view import AuxiliaryView
 
 
@@ -362,6 +362,15 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.status_label.setObjectName('muted')
         outer.addWidget(self.status_label)
         self.build_research_tools(side_layout,chart_heading,summary,top)
+        from dayline_research.desktop.maintenance_ui import ReviewPage,BackupPage
+        self.review_page=ReviewPage(self);self.backup_page=BackupPage(self)
+        self.tabs.addTab(self.review_page,'待复核')
+        self.tabs.addTab(self.backup_page,'备份与恢复')
+        from dayline_research.desktop.model_console import ModelConsole
+        self.model_console=ModelConsole(self)
+        self.tabs.insertTab(2,self.model_console,'研究控制台')
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.currentChanged.connect(self.maintenance_tab_changed)
 
     def change_theme(self,index):
         preference=self.theme_select.itemData(index)
@@ -510,7 +519,9 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             self.plan_label.clear()
             return
         p=report['payload']
-        self.rating.setText(f"{rating_label(p['rating'])}  ·  {p['technical_score']}/100")
+        watch=next((w for w in self.store.watches()+self.store.watches(True) if w['id']==report['instrument']),None)
+        blocked=bool(watch and watch['status'] in {'待核查','处理失败','检查失败','行情未更新','无有效成交'})
+        self.rating.setText(('当前行情待核查 · 历史状态：' if blocked else '')+rating_summary(p))
         from datetime import timezone,timedelta
         generated=datetime.fromisoformat(report['created_at']).astimezone(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M')
         self.date_label.setText(f"行情日期 {report['data_date']}   |   生成 {generated} 北京时间   |   版本 {report['version']}"+(' · 历史补算' if report['replay'] else ''))
@@ -522,11 +533,12 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         for key in ('r5','r20','ma20_gap'):
             self.quote_cards[key].set_value(f"{f[key]:+.2%}",f[key])
         self.quote_cards['atr14'].set_value(f"{f['atr14']:.2%}")
-        self.fact_label.setText('；'.join(p['warnings']) or '观察窗口 20 个交易日 · 持仓接近 30 日时复核计划')
+        self.fact_label.setText(('当前行情待核查：'+watch['detail']+'；以下为保存的历史报告。' if blocked else '')+('；'.join(p['warnings']) or '观察窗口 20 个交易日 · 持仓接近 30 日时复核计划'))
         num=lambda x:'暂无可靠参考' if x is None else f'{x:.3f}'
         levels=p['levels']
         self.level_label.setText(f"支撑 {num(levels['support'])}    压力 {num(levels['resistance'])}\n参考止损 {num(levels['stop'])}    参考止盈 {num(levels['target'])}   （当前行情日坐标，非成交保证）")
-        self.report_browser.setMarkdown(report['markdown'])
+        self.report_browser.setMarkdown(('> 当前行情待核查。以下为原样保留的历史报告，不能视为本次有效结论。\n\n' if blocked else '')+report['markdown'])
+        if blocked:self.level_label.setText('历史报告参考价位（当前行情待核查）\n'+self.level_label.text())
         try:
             rows=self.store.trades(self.current)
             pos=position(rows,p['calendar'],p['data_date'],p['close'])
@@ -552,7 +564,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
                     hit_target='target' in saved_events or any(r['high']>=tp for r in window if r['date']>plan['data_date'])
                     state=f"原止损{'曾触及' if hit_stop else '未触及'}；原止盈{'曾触及' if hit_target else '未触及'}。"
                     if 'both' in saved_events or any(r['low']<=sl and r['high']>=tp for r in window if r['date']>plan['data_date']):state+='同日双触发，先后不确定。'
-                self.plan_label.setText(f"冻结参考 #{plans[0]['id']} · {plan['basis']} · 行情 {plan['data_date']}\n原止损 {plan['levels']['stop']:.3f} / 原止盈 {plan['levels']['target']:.3f}；{state}")
+                self.plan_label.setText(f"冻结参考 #{plans[0]['id']} · {plans[0]['basis_display']} · 行情 {plan['data_date']}\n原止损 {plan['levels']['stop']:.3f} / 原止盈 {plan['levels']['target']:.3f}；{state}")
             else:self.plan_label.setText('首次录入买入记录时附带一份已有参考方案；以后报告不会覆盖原方案。')
             if pos['holding_sessions']>=25:self.plan_label.setText(self.plan_label.text()+'\n持仓已接近或超过30市场交易日，请复核。')
             self.chart.set_data(p['chart'],levels,cost)
@@ -562,6 +574,10 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         outcomes=self.store.outcomes(self.current)
         lines=['# 历史与复盘','',f"已保存 {len(self.history_cache.get(self.current,[]))} 份报告；成熟观察 {len(outcomes)} 条。",'',
                '研究结果使用固定20日窗口代理，不等于实际账户盈亏。历史补算不计作当时发出的预测。','']
+        lines.extend(['## 按状态分组的成熟观察', '按原方法版本与实际记录/历史补算分组，同日同版本仅取最新修订。窗口相互重叠，比例不是独立交易胜率，也不是上线验证。', ''])
+        for group in self.store.rating_outcomes(self.current):
+            lines.append(f"- {group['version']} / {rating_label(group['rating'])} / {'历史补算' if group['replay'] else '实际记录'}：{group['n']}条，正收益比例 {group['positive_rate']:.1%}，平均成本后代理 {group['mean_net_proxy']:+.2%}，平均最大不利变化 {group['mean_max_adverse']:.2%}")
+        lines.extend(['', '## 逐条结果', ''])
         for item in outcomes[:100]:
             o=item['payload']
             lines.append(f"- {item['data_date']} → {o['label_end']}：成本后代理 {o['net_proxy']:+.2%}，最大不利变化 {o['max_adverse']:.2%}；"+('同日止损止盈先后未知' if o['same_day_order_unknown'] else '独立记录触及状态')+('；历史补算' if item['replay'] else ''))
@@ -571,7 +587,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             plan=record['payload']
             events=self.store.plan_events(record['id'],p['data_date'])
             if plan['data_date']<=p['data_date']:
-                lines.append(f"- 方案 #{record['id']} / 行情 {plan['data_date']}：止损 {plan['levels']['stop']:.3f}，止盈 {plan['levels']['target']:.3f}；{plan['basis']}。触及记录："+(', '.join(e['event']+' '+e['data_date'] for e in events) or '暂无记录'))
+                lines.append(f"- 方案 #{record['id']} / 行情 {plan['data_date']}：止损 {plan['levels']['stop']:.3f}，止盈 {plan['levels']['target']:.3f}；{record['basis_display']}。触及记录："+(', '.join(e['event']+' '+e['data_date'] for e in events) or '暂无记录'))
         self.review_browser.setMarkdown('\n'.join(lines))
 
     def add_watch(self):
@@ -608,8 +624,14 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             self.generation+=1
             self.cache.clear()
             self.history_cache.clear()
+            if 'quality_review' in summary:self.review_page.loaded(summary['quality_review'])
+            if 'model_reference' in summary:self.model_console.show_result(summary['model_reference'])
             self.warm_cache()
             self.status_label.setText(f"本次完成：更新 {summary.get('updated',0)}，跳过 {summary.get('skipped',0)}，失败 {summary.get('failed',0)}。报告与快照已保存。")
+            if 'model_reference_error' in summary:
+                self.model_console.predictions.setRowCount(0)
+                self.model_console.notice.setText('模型参考未更新：'+summary['model_reference_error'])
+                self.status_label.setText(self.status_label.text()+' 模型参考未更新：'+summary['model_reference_error'])
         self.submit(lambda progress:Engine(self.project,self.store).run(progress),finished,operation=True)
 
     def check_source_version(self):
@@ -761,32 +783,32 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             self.current=w['id']
             self.refresh_watches()
 
+    def maintenance_tab_changed(self,index):
+        page=self.tabs.widget(index)
+        self.notice.setVisible(page is not self.model_console)
+        self.date_label.setVisible(page is not self.model_console)
+        if page is self.review_page:self.review_page.refresh()
+        elif page is self.backup_page:self.backup_page.refresh_status()
+        elif page is self.model_console:self.model_console.refresh_status()
+
     def backup(self):
-        path,_=QFileDialog.getSaveFileName(self,'备份全部研究数据',str(self.store.root/'backups'/f'{date.today()}_手动备份.zip'),'ZIP (*.zip)')
-        if path:self.submit(lambda _:str(self.store.backup(Path(path))),lambda value:self.status_label.setText('备份完成：'+value))
+        self.tabs.setCurrentWidget(self.backup_page)
+        self.backup_page.create()
 
     def restore(self):
-        if self.busy or self.jobs:
-            self.status_label.setText('请等待后台任务完成后再恢复备份。')
-            return
-        path,_=QFileDialog.getOpenFileName(self,'恢复研究备份',str(self.store.root/'backups'),'ZIP (*.zip)')
-        if not path:return
-        if QMessageBox.question(self,'恢复备份','恢复将切换到备份中的数据；当前数据会先自动备份。继续？')!=QMessageBox.StandardButton.Yes:return
-        self.busy=True
-        self.update_button.setEnabled(False)
-        def restored(_):
-            self.busy=False
-            self.update_button.setEnabled(True)
-            self.generation+=1
-            self.cache.clear()
-            self.history_cache.clear()
-            self.watch_meta=self.store.setting('watch_metadata',{})
-            self.note_drafts=self.store.setting('note_drafts',{})
-            self.note_context=None
-            self.compare_signature=None
-            self.warm_cache()
-            self.status_label.setText('已恢复；恢复前的数据另有备份。')
-        self.submit(lambda _:self.store.restore(Path(path)),restored,operation=True)
+        self.tabs.setCurrentWidget(self.backup_page)
+        self.backup_page.choose_archive()
+
+    def maintenance_restored(self):
+        self.generation+=1
+        self.cache.clear();self.history_cache.clear()
+        self.watch_meta=self.store.setting('watch_metadata',{})
+        self.note_drafts=self.store.setting('note_drafts',{})
+        self.note_context=None;self.compare_signature=None
+        self.review_page.events=[];self.review_page.selected=None
+        self.review_page.table.setRowCount(0);self.review_page.details.clear()
+        self.warm_cache()
+        self.status_label.setText('已恢复桌面记录；恢复前数据另有备份，实验与模型未替换。')
 
     def open_data(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.root)))

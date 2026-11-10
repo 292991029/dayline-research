@@ -13,6 +13,21 @@ from dayline_research.desktop.paths import market_paths
 from dayline_research.desktop.store import atomic_text
 
 
+def update_targets(project,watches):
+    """Keep the active model's fixed reference pool current, without adding watches."""
+    targets={'sh.000001':(100,True),'sz.399001':(100,True)}
+    for watch in watches:
+        if watch['kind'] not in ('stock','etf'):raise ValueError('关注证券品种未确认')
+        targets[watch['id']]=(100 if watch['kind']=='stock' else 1000,False)
+    required=set(targets)
+    from dayline_research.research.alpha.runtime import registry,load_release,LEGACY
+    if registry(project)['active']!=LEGACY:
+        bundle=load_release(project)
+        for member in bundle['groups']:targets.setdefault(member['id'],(100,False))
+        targets.setdefault('sh.510300',(1000,False))
+    return targets,set(targets)-required
+
+
 def append_record(path: Path, record: bytes, backup: Path) -> bool:
     """Append under a mandatory Windows byte lock; never replace existing bars.
 
@@ -102,12 +117,8 @@ def update_source(project: Path, watches, state_root: Path, progress=lambda _: N
             cursor += timedelta(days=1)
         if len(sessions) > 10:
             raise ValueError('缺失超过10个交易日；本次不自动长批补数据，也不改下载完整历史包')
-        targets = {'sh.000001': (100, True), 'sz.399001': (100, True)}
-        for watch in watches:
-            kind = watch['kind']
-            if kind not in ('stock', 'etf'):
-                raise ValueError('关注证券品种未确认，不能选择日线价格精度')
-            targets[watch['id']] = (100 if kind == 'stock' else 1000, False)
+        targets,model_only = update_targets(project,watches)
+        result['model_input_targets']=len(model_only)
         run = now.astimezone(TZ).strftime('%Y%m%dT%H%M%S%f')
         backup = state_root/'source-downloads/backups'/run
         for session in sessions:
@@ -123,6 +134,9 @@ def update_source(project: Path, watches, state_root: Path, progress=lambda _: N
             for ident, (divisor, index) in targets.items():
                 quote = quotes.get(ident)
                 if quote is None:
+                    if ident in model_only:
+                        result['issues'].append(f'{ident} 模型池证券缺单日行情，保持缺失并由推断明确排除')
+                        continue
                     raise ValueError(f'单日包缺少研究台使用的证券：{ident}')
                 if quote.session != session:
                     raise ValueError('单日包日期与请求不一致')
