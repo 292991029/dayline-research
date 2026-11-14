@@ -131,6 +131,14 @@ class MainWindow(ResearchWorkspace,QMainWindow):
                 family=QFontDatabase.applicationFontFamilies(fid)
                 if family:QApplication.setFont(QFont(family[0],10))
         self.project=Path(project)
+        def open_joint():
+            import sys
+            from PySide6.QtCore import QProcess
+            script = self.project.parent / 'dayline-joint' / 'joint_research.py'
+            if script.is_file():
+                QProcess.startDetached(sys.executable, ['-B', str(script), '--project',
+                                                         str(self.project.parent), 'gui'])
+        self.menuBar().addAction('联合研究', open_joint)
         self.store=Store(data_root or self.project/'var/desktop')
         self.cache={}
         self.history_cache={}

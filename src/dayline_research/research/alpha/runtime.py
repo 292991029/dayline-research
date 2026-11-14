@@ -55,7 +55,7 @@ def load_release(project,version=None):
         raise ValueError('冻结证券池或分组不完整')
     return dict(version=version,folder=folder,manifest=manifest,model=model,groups=groups,metadata=meta)
 
-def activate(project,version,reason):
+def activate(project,version,reason,*,experiment_review=None,rollback_review=None):
     from dayline_research.research.task_lock import research_lock
     if not reason.strip():raise ValueError('请填写版本变更原因')
     with research_lock(Path(project),'activate_alpha_model'):
@@ -65,12 +65,22 @@ def activate(project,version,reason):
             if not legacy.is_file():raise ValueError('原模型不存在，不能回退')
             manifest_sha=None
         else:
-            load_release(project,version)
+            bundle=load_release(project,version)
+            if version.startswith('alpha_h20_phase3_') or bundle['metadata'].get('phase3_experiment'):
+                if experiment_review is None and rollback_review is None:
+                    raise ValueError('实验模型须在模型实验中心通过采用审阅后明确选择')
             manifest_sha=sha(release_path(project,version)/'manifest.json')
+        qualified=False
+        review_id=None
+        if experiment_review is not None or rollback_review is not None:
+            from dayline_research.research.experiments.release import verify_transition
+            review_id,qualified=verify_transition(Path(project),old,version,experiment_review,rollback_review)
         if old['active']==version:return old
         event=dict(from_version=old['active'],to_version=version,reason=reason.strip(),
                    at=datetime.now(timezone.utc).isoformat(),manifest_sha256=manifest_sha,
-                   research_qualified=False,authorization='explicit_user_selection')
+                   research_qualified=qualified,authorization='explicit_user_selection')
+        if review_id:
+            event.update(review_id=review_id,rollback_target=old['active'],operation='rollback' if rollback_review else 'adoption')
         result=dict(schema_version=1,active=version,manifest_sha256=manifest_sha,
                     history=old['history']+[event])
         write(home(project)/'registry.json',result)
@@ -168,11 +178,16 @@ def infer(project,instruments=None,progress=lambda text:None,record=True,data_ro
         else:rows.append(dict(code=code,score=None,rank=None,group_size=None,status='unavailable',
            reason='新H20模型仅覆盖冻结384只主板股票；ETF沿用原H30入口' if code not in pool else errors.get(code,excluded.get(code,'输入不足'))))
     current=(asof.date()==local.date() and (local.hour,local.minute)>=(15,45))
+    evidence='promising_ranking_only'
+    if bundle['metadata'].get('phase3_experiment'):
+        transitions=registry(project)['history']
+        last=next((event for event in reversed(transitions) if event['to_version']==bundle['version']),{})
+        evidence='forward_review_passed_proxy_limited' if last.get('research_qualified') else 'experimental_reference'
     result=dict(schema_version=1,model_version=bundle['version'],model_sha256=sha(bundle['folder']/'model.json'),
         as_of=str(asof.date()),generated_at=now.astimezone(timezone.utc).isoformat(),horizon=20,
         metric='estimated_20_session_gross_excess_return_vs_sh.510300',is_probability=False,
         record_kind='same_session_reference' if current else 'historical_replay',forward_eligible=False,
-        research_evidence='promising_ranking_only',adoption='user_selected_default',
+        research_evidence=evidence,adoption='user_selected_default',
         execution_policy='reference_only_no_orders',rows=rows,excluded=excluded,source_errors=errors,
         source_digest=digest(dict(alpha=fingerprints,etf=legacy_digest)),group_sizes={str(g):int(len(x)) for g,x in ranked.groupby('group')})
     return save_reference(project,result,data_root) if record else result

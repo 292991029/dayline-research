@@ -1,0 +1,8 @@
+schema_version = 1
+daily_priority = ["vipdoc", "akshare"]
+daily_secondary = ["daily-sina", "daily-tx"]
+
+[comparison]
+price_absolute = 0.000001
+volume_relative = 0.001
+amount_relative = 0.001

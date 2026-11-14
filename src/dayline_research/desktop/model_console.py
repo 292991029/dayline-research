@@ -1,7 +1,8 @@
 """Model versions, current reference outputs and preserved research evidence."""
 from pathlib import Path
 import json
-from PySide6.QtCore import QUrl
+import sys
+from PySide6.QtCore import QProcess,QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QVBoxLayout,QHBoxLayout,QLabel,QComboBox,QPushButton,
     QTabWidget,QTextBrowser,QTableWidget,QTableWidgetItem,QHeaderView)
@@ -19,6 +20,7 @@ class ModelConsole(TaskPage):
         self.adopt=QPushButton('设为当前模型');self.adopt.clicked.connect(self.select_version);row.addWidget(self.adopt)
         self.run_button=QPushButton('计算本次模型参考');self.run_button.clicked.connect(self.run_current);row.addWidget(self.run_button)
         self.refresh_button=QPushButton('刷新');self.refresh_button.clicked.connect(self.refresh_status);row.addWidget(self.refresh_button)
+        self.experiment_button=QPushButton('模型实验');self.experiment_button.clicked.connect(self.open_experiments);row.addWidget(self.experiment_button)
         layout.addLayout(row)
         tip=QLabel('新模型：20日相对510300的收益估计，非赚钱概率、非扣费收益承诺。'
                    '固定384只股票作组内比较；池外股票与ETF保留原H30概率。均线与个人持仓方案独立保存。')
@@ -51,13 +53,15 @@ class ModelConsole(TaskPage):
                 self.evidence.setPlainText('已回退原模型。重新计算不会使用新H20模型的排名或预测。')
             else:
                 bundle=load_release(self.host.project);m=bundle['metadata']
-                self.summary.setText(f"当前股票模型：{active} · {m['chosen']} · H20 · 标签成熟截至 {m['final_label_end']}\n"
+                phase3=m.get('phase3_experiment')
+                evidence=('采用：经实验中心审阅并明确选择。前向证据与模拟账户限制见该实验。' if phase3 else
                     '采用：用户指定正式参考版本；证据：有排序线索；历史审阅：暂缓候选资格；真实前向证据：尚无。')
+                self.summary.setText(f"当前股票模型：{active} · {m['chosen']} · H20 · 标签成熟截至 {m['final_label_end']}\n"+evidence)
                 self.evidence.document().setBaseUrl(QUrl.fromLocalFile(str(bundle['folder'])+'/'))
-                self.evidence.setMarkdown((bundle['folder']/'research_report.md').read_text('utf8')+
+                self.evidence.setMarkdown((bundle['folder']/'research_report.md').read_text('utf8')+('' if phase3 else
                     '\n\n## 本次正式接入\n\n用户明确授权采用；未修改上述历史审阅结论。'
                     f"最近固定验证窗选择{m['chosen']}，内层IC={next(t['ic'] for t in m['trials'] if t['kind']==m['chosen']):.5f}。"
-                    '正式重拟合不是新的样本外成绩。')
+                    '正式重拟合不是新的样本外成绩。'))
             self.run_button.setEnabled(not self.host.busy)
             self.history.setPlainText(json.dumps(r,ensure_ascii=False,indent=2)+'\n\n'+self.observation_history())
             self.clear_if_other_model(active)
@@ -67,6 +71,11 @@ class ModelConsole(TaskPage):
     def clear_if_other_model(self,active):
         if getattr(self,'shown_model',active)!=active:
             self.predictions.setRowCount(0);self.shown_model=active
+
+    def open_experiments(self):
+        path=self.host.project/'tools/model_experiments.py'
+        ok,_=QProcess.startDetached(sys.executable,['-X','utf8','-B',str(path),'gui'],str(self.host.project))
+        if not ok: self.notice.setText('无法启动模型实验中心。')
 
     def observation_history(self):
         folder=self.host.store.root/'alpha_observations'
