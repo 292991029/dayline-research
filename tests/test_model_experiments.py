@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -251,13 +251,18 @@ class ForwardTests(unittest.TestCase):
             c=dict(protocol_hash='fixture',model_hash=digest(contender),frozen_at=t0.isoformat(),
                    manifest_hash='fixture',version='phase3_fixture')
             write(p/'candidate.json',c)
-            pol=read(project.parent/'dayline-joint/protocol.json')
-            spec=dict(reference={'groups':pool},groups_hash=digest(pool),execution=pol,gates=GATES)
+            # Exercise forward review through the simulator interface using a
+            # synthetic no-trade account. The joint simulator has its own tests.
+            policy = dict(initial_cash=100_000, opening_slippage_stress=3, fees={})
+            simulator = Mock()
+            simulator.simulate.return_value = dict(journal=[], equity=[], closed=[], metrics={})
+            spec=dict(reference={'groups':pool},groups_hash=digest(pool),execution=policy,gates=GATES)
             cal=Path(t)/'calendar.json'; write(cal,dict(source='fixture',sessions=dates))
             market=Market()
             with patch.object(forward,'candidate',return_value=(c,spec,contender)),patch.object(runner,'check_code'), \
                  patch.object(snapshot,'capture',side_effect=lambda *a:manifest.copy()),patch.object(snapshot,'FrozenMarket',return_value=market), \
-                 patch.object(forward,'datetime',Clock),patch.object(forward,'now',side_effect=lambda:frozen_clock.isoformat()):
+                 patch.object(forward,'datetime',Clock),patch.object(forward,'now',side_effect=lambda:frozen_clock.isoformat()), \
+                 patch.object(evaluate, 'engine', return_value=simulator):
                 out=forward.record(project,reg,'fixture',cal)
                 self.assertTrue(out['batch_session']); self.assertEqual(market.calls,1)
                 self.assertTrue(forward.record(project,reg,'fixture',cal)['duplicate'])
@@ -274,6 +279,8 @@ class ForwardTests(unittest.TestCase):
                 self.assertEqual(evaluated['gate']['status'],'insufficient')
                 self.assertEqual(len(evaluated['accounts']),18)
                 self.assertEqual(forward.review_due(project,reg,'fixture')['id'],evaluated['id'])
+                self.assertEqual(simulator.simulate.call_count, 18)
+                self.assertEqual(simulator.verify.call_count, 18)
                 self.assertEqual(read(p/'forward/days'/f'{decision}.json'),old)
 
 
