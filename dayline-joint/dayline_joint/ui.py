@@ -4,11 +4,11 @@ import json
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QProcess, QUrl
+from PySide6.QtCore import QProcess, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton,
-    QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .store import Store
@@ -17,6 +17,10 @@ from . import research_home
 
 LABELS = {'insufficient_evidence': '证据不足', 'horizon_mismatch': '期限不匹配',
           'aligned': '方向一致', 'conflicting': '方向冲突', 'not_comparable': '口径不可比'}
+WORKBENCHES = (
+    ('技术研究台', 'dayline-research/tools/desktop_app.py'),
+    ('宏观研究台', 'dayline-macro/tools/macro_app.py'),
+)
 
 
 def escaped(value):
@@ -41,32 +45,20 @@ class Window(QMainWindow):
         toolbar = QHBoxLayout()
         layout.addLayout(toolbar)
         self.buttons = []
-        for title, action in [('更新两端', self.refresh_sources), ('导入快照', self.choose_bundle),
-                              ('冻结协议', lambda: self.start([['freeze-protocol']])),
-                              ('登记本批', self.decide), ('更新复盘', self.reviews)]:
+        for title, entry in WORKBENCHES:
             button = QPushButton(title)
-            button.clicked.connect(action)
+            button.clicked.connect(lambda checked=False, script=entry: self.launch_workbench(script))
             toolbar.addWidget(button)
-            self.buttons.append(button)
+        toolbar.addStretch()
         self.cancel = QPushButton('取消')
         self.cancel.setEnabled(False)
         self.cancel.clicked.connect(self.stop)
         toolbar.addWidget(self.cancel)
-        toolbar.addStretch()
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
-        home_page = QWidget()
-        home_layout = QVBoxLayout(home_page)
-        tools = QHBoxLayout()
-        home_layout.addLayout(tools)
-        for title in ('技术研究台', '宏观研究台'):
-            button = QPushButton(f'打开{title}')
-            button.clicked.connect(lambda checked=False, name=title: self.launch_workbench(name))
-            tools.addWidget(button)
-        tools.addStretch()
         self.home = QTextBrowser()
         self.home.document().setDocumentMargin(24)
         self.home.document().setDefaultStyleSheet(
@@ -74,58 +66,76 @@ class Window(QMainWindow):
             'th { background-color: #e8eef4; } td { background-color: #f5f8fb; }')
         self.home.setOpenLinks(False)
         self.home.anchorClicked.connect(self.open_home_link)
-        home_layout.addWidget(self.home)
-        self.tabs.addTab(home_page, '训练与复盘')
-        self.summary, self.detail, self.review, self.comparison = [QTextBrowser() for _ in range(4)]
-        for widget, title in zip((self.summary, self.detail, self.review, self.comparison),
-                                 ('研究总览', '研究卡详情', '到期复盘', '实验比较')):
-            self.tabs.addTab(widget, title)
-        daily = QWidget()
-        daily_layout = QVBoxLayout(daily)
-        daily_actions = QHBoxLayout()
-        daily_layout.addLayout(daily_actions)
-        for title, action in (
-            ('准备晚间协议', self.prepare_evening), ('冻结晚间协议', self.freeze_evening),
+        self.tabs.addTab(self.home, '训练与复盘')
+
+        self.daily = QTextBrowser()
+        self.daily_page = self.add_page('每日研究', self.daily, (
             ('运行今日研究', lambda: self.start([['run-daily']])),
             ('评价晚间批次', self.review_evening), ('导入持仓', self.import_holdings),
-        ):
-            button = QPushButton(title)
-            button.clicked.connect(action)
-            self.buttons.append(button)
-            daily_actions.addWidget(button)
-        self.daily = QTextBrowser()
-        daily_layout.addWidget(self.daily)
-        self.tabs.addTab(daily, '每日研究')
-        self.daily_page = daily
-        self.summary.setOpenLinks(False)
-        self.summary.anchorClicked.connect(lambda url: self.show_card(url.toString()))
-        self.detail.setOpenLinks(False)
-        self.detail.anchorClicked.connect(self.open_link)
-        self.refresh()
-        self.tabs.setCurrentWidget(home_page if home else self.summary)
+        ), (('准备晚间协议', self.prepare_evening), ('冻结晚间协议', self.freeze_evening)))
 
-    def launch_workbench(self, name):
-        scripts = {
-            '技术研究台': 'dayline-research/tools/desktop_app.py',
-            '宏观研究台': 'dayline-macro/tools/macro_app.py',
-        }
-        script = (self.project / scripts[name]).resolve()
+        self.summary, self.detail, self.review, self.comparison = (QTextBrowser() for _ in range(4))
+        cards = QSplitter(Qt.Orientation.Horizontal)
+        cards.addWidget(self.summary)
+        cards.addWidget(self.detail)
+        cards.setSizes([480, 720])
+        self.summary_page = self.add_page('研究总览', cards, (
+            ('更新两端快照', self.refresh_sources), ('导入快照', self.choose_bundle),
+        ))
+
+        results = QSplitter(Qt.Orientation.Vertical)
+        results.addWidget(self.review)
+        results.addWidget(self.comparison)
+        results.setSizes([180, 420])
+        self.add_page('批次复盘', results, (('更新复盘', self.reviews),), (
+            ('冻结原版协议', lambda: self.start([['freeze-protocol']])),
+            ('登记本批', self.decide),
+        ))
+        for browser in (self.summary, self.detail):
+            browser.setOpenLinks(False)
+            browser.anchorClicked.connect(self.open_link)
+        self.refresh()
+        self.tabs.setCurrentWidget(self.home if home else self.summary_page)
+
+    def add_page(self, title, content, actions, protocol=()):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        toolbar = QHBoxLayout()
+        layout.addLayout(toolbar)
+        for title_text, action in actions:
+            button = QPushButton(title_text)
+            button.clicked.connect(action)
+            toolbar.addWidget(button)
+            self.buttons.append(button)
+        if protocol:
+            button = QToolButton()
+            button.setText('协议与登记' if title == '批次复盘' else '协议设置')
+            menu = QMenu(button)
+            for title_text, action in protocol:
+                menu.addAction(title_text, action)
+            button.setMenu(menu)
+            button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            toolbar.addWidget(button)
+            self.buttons.append(button)
+        toolbar.addStretch()
+        layout.addWidget(content)
+        self.tabs.addTab(page, title)
+        return page
+
+    def launch_workbench(self, entry):
+        script = (self.project / entry).resolve()
         if not script.is_file() or not QProcess.startDetached(
                 sys.executable, ['-B', str(script)], str(script.parents[1]))[0]:
-            self.status.setText(f'无法打开 {name}')
+            self.status.setText(f'无法打开 {script.name}')
 
     def open_home_link(self, url):
         key = url.toString()
         if key == 'daily':
             self.tabs.setCurrentWidget(self.daily_page)
-        elif key.startswith('record:'):
-            try:
-                records = research_home.read_index(self.project, self.data)
-                source = records[int(key.split(':', 1)[1])][1]
-                if source is not None:
-                    self.open_local(source)
-            except (OSError, ValueError, IndexError) as exc:
-                self.status.setText(str(exc))
+        elif key.startswith('jump:'):
+            self.home.scrollToAnchor(key.removeprefix('jump:'))
+        else:
+            research_home.open_link(self, key)
 
     def open_local(self, path):
         if not path.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
@@ -218,7 +228,7 @@ class Window(QMainWindow):
             '<table cellspacing="8"><tr><th>证券</th><th>行情日</th><th>口径</th>'
             '<th>关联</th><th>事件</th></tr>' + ''.join(rows) + '</table>'
             if rows else '尚无研究卡。更新两端快照或导入已有快照。')
-        if not rows:
+        if not rows or not self.detail.toPlainText():
             self.detail.setPlainText('请选择研究总览中的证券。')
         reviews = {}
         for _, item, _ in self.store.records('review'):
@@ -258,7 +268,6 @@ class Window(QMainWindow):
             self.comparison.setPlainText('尚无实验结果。冻结协议并登记批次后，可更新账户比较。')
 
     def open_link(self, url):
-        from PySide6.QtGui import QDesktopServices
         value = url.toString()
         if value.startswith('note:') and value[5:] in self.cards:
             key = value[5:]
@@ -316,7 +325,7 @@ class Window(QMainWindow):
             '<h3>假设和复核条件</h3><ul>' + (''.join(hypotheses) or '<li>暂无</li>') + '</ul>'
             f'<h3>补充意见</h3><a href="note:{key}">追加意见</a>' + ''.join(notes) +
             f'<h3>历史版本</h3><p>{history or "暂无"}</p>')
-        self.tabs.setCurrentWidget(self.detail)
+        self.tabs.setCurrentWidget(self.summary_page)
 
     def choose_bundle(self):
         root = QFileDialog.getExistingDirectory(self, '选择包含 manifest.json 的快照目录')
@@ -337,6 +346,9 @@ class Window(QMainWindow):
         self.start([['review-due'], ['run-study']])
 
     def start(self, jobs):
+        if self.cancel.isEnabled():
+            self.status.setText('等当前任务完成后再运行。')
+            return
         self.jobs = jobs[:]
         self.errors = []
         self.cancelled = False

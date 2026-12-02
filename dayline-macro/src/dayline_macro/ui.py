@@ -189,15 +189,13 @@ class Window(QMainWindow):
     def __init__(self, settings, store):
         super().__init__()
         self.settings, self.store = settings, store
-        def open_joint():
+        def open_dayline():
             import sys
             from PySide6.QtCore import QProcess
-            root = self.settings.project.parent
-            script = root / 'dayline-joint' / 'joint_research.py'
+            script = self.settings.project.parent / 'dayline.py'
             if script.is_file():
-                QProcess.startDetached(sys.executable, ['-B', str(script), '--project',
-                                                         str(root), 'gui'])
-        self.menuBar().addAction('联合研究', open_joint)
+                QProcess.startDetached(sys.executable, ['-B', str(script)])
+        self.menuBar().addAction('Dayline 首页', open_dayline)
         self.service = Service(settings, store)
         self.worker = None
         self.closing = False

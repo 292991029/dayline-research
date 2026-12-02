@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -89,6 +90,22 @@ class OfflineCodex:
                 'findings': [{'statement': '已有披露，但影响仍有条件。',
                               'source_ids': [packet['documents'][0]['id']]}],
                 'uncertainties': ['未核查真实经营资料。']}
+
+
+class SettingsPaths(unittest.TestCase):
+    def test_checkout_named_dayline_research_keeps_independent_data_directories(self):
+        test_root = ROOT / 'var/test-runs'
+        test_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=test_root) as temp:
+            root = Path(temp).resolve() / 'dayline-research'
+            macro = root / 'dayline-macro'
+            (macro / 'config').mkdir(parents=True)
+            shutil.copyfile(ROOT / 'config/settings.toml', macro / 'config/settings.toml')
+            data = macro / 'var/macro'
+            self.assertEqual(Settings.load(macro).data, data)
+            self.assertEqual(Settings.load(macro, data).data, data)
+            with self.assertRaises(MacroError):
+                Settings.load(macro, root / 'dayline-research/var/desktop')
 
 
 class Workflow(unittest.TestCase):

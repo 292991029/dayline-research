@@ -51,8 +51,8 @@ class Settings:
             if not 1 <= raw['retention']['ordinary_body_days'] <= 365:
                 raise ValueError('retention')
             data_path = Path(data).resolve() if data else (project / raw['data_directory']).resolve()
-            # Never accidentally open or migrate the adjacent technical database.
-            if data_path.name.casefold() in {'desktop', 'dayline-research'} or any(part.casefold() == 'dayline-research' for part in data_path.parts):
+            technical_root = (project.parent / 'dayline-research').resolve()
+            if technical_root != project and data_path.is_relative_to(technical_root):
                 raise ValueError('宏观数据目录不能指向技术工程')
             return cls(project, data_path, (project / raw['tdx_directory']).resolve(), budget, ds, codex, raw['retention'])
         except (KeyError, ValueError, TypeError, OSError) as exc:

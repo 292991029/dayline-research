@@ -14,9 +14,12 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install "./dayline-research[desktop]" "./dayline-macro[desktop]"
-      - run: python -B -m unittest discover -s tests
+      - name: Test technical workbench
+        run: python -B -m unittest discover -s tests
         working-directory: dayline-research
-      - run: python -B -m unittest discover -s tests
+      - name: Test macro workbench
+        run: python -B -m unittest discover -s tests
         working-directory: dayline-macro
-      - run: python -B -m unittest discover -s tests
+      - name: Test joint workbench
+        run: python -B -m unittest discover -s tests
         working-directory: dayline-joint

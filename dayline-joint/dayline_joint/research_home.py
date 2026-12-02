@@ -47,3 +47,15 @@ def render(project, store):
         elif source is not None:
             body.append(f'<p>找不到原件 {html.escape(str(source.relative_to(project.resolve())))}</p>')
     return ''.join(body)
+
+
+def open_link(window, key):
+    if not key.startswith('record:'):
+        return
+    try:
+        records = read_index(window.project, window.data)
+        index = int(key.split(':', 1)[1])
+        if 0 <= index < len(records) and records[index][1] is not None:
+            window.open_local(records[index][1])
+    except (OSError, ValueError) as exc:
+        window.status.setText(str(exc))
