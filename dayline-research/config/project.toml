@@ -1,0 +1,5 @@
+[sources.sh]
+path = "market-data/vipdoc/sh/lday"
+
+[sources.sz]
+path = "market-data/vipdoc/sz/lday"

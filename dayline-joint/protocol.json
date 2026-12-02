@@ -1,0 +1,15 @@
+{
+  "id": "joint_event_v1",
+  "model": "alpha_h20_v1_20261110",
+  "event": "quarterly_parent_net_profit_yoy_lte_minus_20_percent",
+  "event_sessions": 20,
+  "horizon": 20,
+  "batch_sessions": 20,
+  "opening_slippage_stress": 3,
+  "max_accounts": 18,
+  "initial_cash": 1000000,
+  "slots": 10,
+  "maximum_holding_sessions": 30,
+  "capacity_fraction": 0.01,
+  "fees": {"commission": 0.0003, "minimum_commission": 5, "stock_transfer_fee": 0.00001, "slippage": 0.0005}
+}

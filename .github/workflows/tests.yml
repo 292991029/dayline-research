@@ -3,10 +3,9 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  unit-tests:
+  test:
     runs-on: windows-latest
     env:
-      PYTHONPATH: src
       QT_QPA_PLATFORM: offscreen
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -14,21 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m pip install ".[desktop,dev]"
-      - run: python -B -m unittest discover -s tests -p "test_*.py"
-      - run: >-
-          python -m ruff format --check
-          src/dayline_research/desktop/service.py
-          src/dayline_research/desktop/insights.py
-          src/dayline_research/research/learning.py
-          src/dayline_research/research/data_quality_review.py
-          tools/daily_research.py
-          tools/check_model_validation.py
-          tools/check_data_quality_review.py
-          tests/test_audit_fixes.py
-          tests/test_revision_boundaries.py
-          src/dayline_research/desktop/reviews.py
-          src/dayline_research/desktop/research_backup.py
-          src/dayline_research/desktop/maintenance_ui.py
-          src/dayline_research/research/task_lock.py
-          tests/test_review_backup.py
+      - run: python -m pip install "./dayline-research[desktop]" "./dayline-macro[desktop]"
+      - run: python -B -m unittest discover -s tests
+        working-directory: dayline-research
+      - run: python -B -m unittest discover -s tests
+        working-directory: dayline-macro
+      - run: python -B -m unittest discover -s tests
+        working-directory: dayline-joint

@@ -7,7 +7,6 @@
 *.p12
 *.pfx
 **/*deepseek*
-config/project.toml
 config/desktop-paths.json
 config/integrations.toml
 config/macro.toml
@@ -57,3 +56,10 @@ runtime/
 .vscode/
 build/
 dist/
+*.pdf
+*.docx
+*.xlsx
+*.7z
+*.xz
+*.jsonl
+**/research-index.json

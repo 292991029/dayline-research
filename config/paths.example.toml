@@ -1,8 +1,0 @@
-# BEGIN PATH-REDACTED: TEMPLATE; explanatory placeholders, not loaded automatically
-tdx_root = '%TDX_ROOT%'
-vipdoc = '%VIPDOC%'
-sh_daily = '%VIPDOC%/sh/lday'
-sz_daily = '%VIPDOC%/sz/lday'
-python_executable = '%DAYLINE_PYTHON%'
-windows_directory = '%WINDIR%'
-# END PATH-REDACTED: TEMPLATE

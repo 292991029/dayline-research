@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dayline-macro"
+version = "0.1.0"
+description = "Independent local macro research, evidence, and deferred model tasks"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+desktop = ["PySide6>=6.8,<7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

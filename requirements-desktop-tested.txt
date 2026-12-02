@@ -1,5 +1,0 @@
-# Tested on Windows / CPython 3.13.8. Use pyproject desktop extras for other Python versions.
-PySide6==6.8.2.1
-numpy==2.2.3
-pandas==2.2.3
-scipy==1.16.3

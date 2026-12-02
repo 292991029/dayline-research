@@ -1,0 +1,30 @@
+data_directory = "var/macro"
+tdx_directory = "market-data"
+
+[budget]
+max_http_attempts_per_run = 30
+max_http_attempts_per_scope = 8
+max_paid_attempts_per_month = 200
+max_chat_calls_per_run = 3
+max_retries = 1
+timeout_seconds = 20
+run_timeout_seconds = 180
+source_cache_hours = 12
+max_documents_per_packet = 8
+max_chars_per_document = 10000
+
+[deepseek]
+enabled = false
+base_url = "https://api.deepseek.com"
+model = "deepseek-chat"
+max_output_tokens = 2048
+credentials_file = "config/deepseek.local.toml"
+
+[codex]
+model = "gpt-6.1-sol"
+reasoning_effort = "medium"
+timeout_seconds = 180
+max_runs_per_month = 20
+
+[retention]
+ordinary_body_days = 45
