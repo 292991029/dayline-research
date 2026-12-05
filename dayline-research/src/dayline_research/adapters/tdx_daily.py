@@ -12,6 +12,7 @@ import json
 import math
 import os
 import struct
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -118,7 +119,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def fetch_package(session: date, cache: Path, opener=None) -> tuple[dict, dict]:
+def fetch_package(session: date, cache: Path, opener=None, *, checkpoint=lambda: None) -> tuple[dict, dict]:
     """One bounded HTTP GET, no login, redirect, automatic retry or history ZIP."""
     cache = Path(cache)
     path = cache / f'{session:%Y%m%d}.zip'
@@ -131,17 +132,29 @@ def fetch_package(session: date, cache: Path, opener=None) -> tuple[dict, dict]:
         request = urllib.request.Request(url, headers={'User-Agent': 'DaylineResearch/0.1 (daily delta)'})
         transport = opener or urllib.request.build_opener(NoRedirect)
         try:
+            deadline = time.monotonic() + 25
             with transport.open(request, timeout=25) as response:
                 length = response.headers.get('Content-Length')
                 if length and int(length) > MAX_DOWNLOAD:
                     raise ValueError('单日包超过下载上限')
-                content = response.read(MAX_DOWNLOAD+1)
+                read = getattr(response, 'read1', response.read)
+                parts = bytearray()
+                while len(parts) <= MAX_DOWNLOAD:
+                    checkpoint()
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('单日包下载超过时限')
+                    block = read(min(64 * 1024, MAX_DOWNLOAD + 1 - len(parts)))
+                    if not block:
+                        break
+                    parts.extend(block)
+                content = bytes(parts)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 raise PackageNotPublished(f'{session} 单日盘后包尚未发布或不可用，下次启动重试') from None
             raise ValueError(f'单日包请求失败（HTTP {exc.code}）') from None
         except (urllib.error.URLError, TimeoutError, OSError):
             raise ValueError('无法连接通达信单日包接口，保留已有本地日线') from None
+    checkpoint()
     quotes = parse_package(content, session)
     digest = hashlib.sha256(content).hexdigest()
     if not cached:

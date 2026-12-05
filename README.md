@@ -11,9 +11,9 @@ python -m pip install "./dayline-research[desktop]" "./dayline-macro[desktop]"
 python dayline.py
 ```
 
-Windows 也可以双击 `start-dayline.cmd`。首页提供技术研究台、宏观研究台和联合台「每日研究」入口。
+Windows 也可以双击 `start-dayline.cmd`。首页汇总技术行情、宏观证据和联合研究，向下滚动可直接操作三个研究区。顶部任务中心显示当前阶段、已用时间和可用的取消操作。
 
-技术行情默认查找项目内的 `dayline-research/market-data/vipdoc`。可以在技术研究台配置通达信根目录。宏观台从自己的 `config/settings.toml` 读取行情目录，联网模型默认关闭。联合台可导入本地生成的技术与宏观快照。正式推断、历史复算及到期评价需要自行准备对应的行情、交易日历和模型产物。
+技术行情默认查找项目内的 `dayline-research/market-data/vipdoc`。可以在技术研究区配置通达信根目录并手动补日线。宏观区从自己的 `config/settings.toml` 读取行情目录，联网模型默认关闭。联合研究区可导入本地生成的技术与宏观快照。正式推断、历史复算及到期评价需要自行准备对应的行情、交易日历和模型产物。
 
 首页可读取联合台数据目录下自建的 `research-index.json`。文件是一个数组，每条包含 `question`、`status`、`next_step` 字符串，也可以包含 `source`，值为项目根目录内的相对文件路径。工作台生成的数据库与索引放在 `var/`。
 

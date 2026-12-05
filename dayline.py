@@ -8,9 +8,9 @@ ROOT = Path(__file__).resolve().parent
 def main():
     joint = ROOT / 'dayline-joint'
     sys.path.insert(0, str(joint))
-    from dayline_joint.ui import run
+    from dayline_joint.dashboard import run
 
-    return run(ROOT, joint / 'var/joint', home=True)
+    return run(ROOT, joint / 'var/joint')
 
 
 if __name__ == '__main__':

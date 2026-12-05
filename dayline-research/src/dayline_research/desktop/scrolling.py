@@ -4,16 +4,20 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication,QComboBox,QScrollArea
 
 
-def scroll_page(widget,event):
+def scroll_page(widget,event,*,outermost=False):
     # Ignoring a wheel event alone does not reliably retarget an active Qt
     # wheel stream. Forward it once to the page viewport with fresh coordinates.
     parent=widget.parentWidget()
-    while parent is not None and not isinstance(parent,QScrollArea):
+    area=None
+    while parent is not None:
+        if isinstance(parent,QScrollArea):
+            area=parent
+            if not outermost:break
         parent=parent.parentWidget()
-    if parent is None:
+    if area is None:
         event.ignore()
         return
-    viewport=parent.viewport()
+    viewport=area.viewport()
     forwarded=QWheelEvent(QPointF(viewport.mapFromGlobal(event.globalPosition().toPoint())),
         event.globalPosition(),event.pixelDelta(),event.angleDelta(),event.buttons(),
         event.modifiers(),event.phase(),event.inverted(),event.source(),event.pointingDevice())

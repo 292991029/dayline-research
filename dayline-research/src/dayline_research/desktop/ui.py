@@ -6,8 +6,9 @@ import os
 import time
 from datetime import date,datetime
 from pathlib import Path
+from threading import Event
 
-from PySide6.QtCore import QObject,QRunnable,QThreadPool,Signal,Qt,QRectF,QPointF,QTimer,QUrl
+from PySide6.QtCore import QObject,QRunnable,QThreadPool,Signal,Slot,Qt,QRectF,QPointF,QTimer,QUrl
 from PySide6.QtGui import QColor,QPainter,QPen,QFont,QFontDatabase,QDesktopServices,QPalette
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,
     QPushButton,QLineEdit,QListWidget,QListWidgetItem,QSplitter,QTabWidget,QTextBrowser,
@@ -22,22 +23,48 @@ from dayline_research.desktop.themes import LIGHT,PALETTES,stylesheet,system_the
 from dayline_research.desktop.workspace import ResearchWorkspace
 from dayline_research.desktop.insights import rating_label,rating_summary,comparison
 from dayline_research.desktop.auxiliary_view import AuxiliaryView
+from dayline_research.desktop.task_control import TaskCancelled
 
 
 class Signals(QObject):
-    done=Signal(object)
-    error=Signal(str)
-    progress=Signal(str)
+    done=Signal(object, object, str)
+    progress=Signal(object, str)
 
 
 class Worker(QRunnable):
-    def __init__(self,fn):
+    def __init__(self,fn,done,title,operation,cancellable):
         super().__init__()
         self.fn=fn
+        self.callback=done
+        self.title=title
+        self.operation=operation
+        self.cancellable=cancellable
+        self.started=time.monotonic()
+        self.detail='等待工作线程'
+        self.cancel=Event()
+        self.last_progress_at=0.0
         self.signals=Signals()
+
+    def report(self,message):
+        if self.cancel.is_set():
+            raise TaskCancelled()
+        now=time.monotonic()
+        if now-self.last_progress_at>=0.10:
+            self.last_progress_at=now
+            self.signals.progress.emit(self,str(message))
+
     def run(self):
-        try:self.signals.done.emit(self.fn(self.signals.progress.emit))
-        except Exception as exc:self.signals.error.emit(str(exc))
+        result, error = None, ''
+        try:
+            if self.cancel.is_set():raise TaskCancelled()
+            self.signals.progress.emit(self,'已开始')
+            result=self.fn(self.report)
+        except TaskCancelled:
+            pass
+        except Exception as exc:
+            error=str(exc) or type(exc).__name__
+        finally:
+            self.signals.done.emit(self,result,error)
 
 
 
@@ -118,8 +145,11 @@ class TradeDialog(QDialog):
 
 
 class MainWindow(ResearchWorkspace,QMainWindow):
-    def __init__(self,project: Path,data_root: Path|None=None):
+    def __init__(self,project: Path,data_root: Path|None=None,*,embedded=False):
         super().__init__()
+        self.embedded=embedded
+        self.closing=False
+        if embedded:self.setWindowFlags(Qt.WindowType.Widget)
         # Offscreen Qt has no Windows font database. Load installed fonts in
         # memory only; never redistribute or install system font files.
         if 'Microsoft YaHei UI' not in QFontDatabase.families():
@@ -137,12 +167,13 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             script = self.project.parent / 'dayline.py'
             if script.is_file():
                 QProcess.startDetached(sys.executable, ['-B', str(script)])
-        self.menuBar().addAction('Dayline 首页', open_dayline)
+        if not embedded:self.menuBar().addAction('Dayline 首页', open_dayline)
         self.store=Store(data_root or self.project/'var/desktop')
         self.cache={}
         self.history_cache={}
         self.position_cache={}
         self.jobs=set()
+        self.last_task=''
         self.busy=False
         self.generation=0
         self.current=None
@@ -158,7 +189,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.apply_theme()
         QApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
         geometry=self.store.setting('geometry')
-        if geometry:self.resize(*geometry)
+        if geometry and not embedded:self.resize(*geometry)
         self.refresh_watches()
         QTimer.singleShot(0,self.warm_cache)
         QTimer.singleShot(1500,self.startup_check)
@@ -172,10 +203,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         top=QHBoxLayout()
         brand=QLabel('日线研究台')
         brand.setObjectName('title')
-        top.addWidget(brand)
-        tag=QLabel('LOCAL / 本地日线研究')
-        tag.setObjectName('muted')
-        top.addWidget(tag)
+        if not self.embedded:top.addWidget(brand)
         top.addStretch()
         self.code_input=QLineEdit()
         self.code_input.setPlaceholderText('六位证券代码，如 600519')
@@ -188,6 +216,9 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.update_button.setObjectName('primary')
         self.update_button.clicked.connect(self.update_all)
         top.addWidget(self.update_button)
+        source_button=QPushButton('检查及补日线')
+        source_button.clicked.connect(lambda: self.startup_check(download=True))
+        top.addWidget(source_button)
         self.auto_box=QCheckBox('启动时检查本地更新')
         self.auto_box.setChecked(self.store.setting('auto_check',True))
         self.auto_box.toggled.connect(lambda value:self.store.set_setting('auto_check',value))
@@ -199,6 +230,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.theme_select.setCurrentIndex(self.theme_select.findData(self.theme_preference))
         self.theme_select.currentIndexChanged.connect(self.change_theme)
         top.addWidget(self.theme_select)
+        self.theme_select.setVisible(not self.embedded)
         for label,handler in [('备份',self.backup),('恢复',self.restore),('数据目录',self.open_data)]:
             button=QPushButton(label)
             button.clicked.connect(handler)
@@ -309,7 +341,8 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.reference_toggle=QCheckBox('显示参考价位与持仓均价')
         chart_heading.addWidget(self.reference_toggle)
         a.addLayout(chart_heading)
-        self.chart=CandleChart()
+        self.chart=CandleChart(scroll_workbench=self.embedded)
+        if self.embedded:self.chart.setToolTip('滚轮浏览工作台，Ctrl + 滚轮缩放 K 线')
         self.reference_toggle.toggled.connect(self.chart.set_references)
         a.addWidget(self.chart,1)
         self.level_label=QLabel('支撑 —   压力 —   参考止损 —   参考止盈 —')
@@ -390,8 +423,13 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         if self.theme_preference=='system':self.apply_theme()
 
     def apply_theme(self):
-        self.resolved_theme=system_theme() if self.theme_preference=='system' else self.theme_preference
+        self.resolved_theme='light' if self.embedded else (
+            system_theme() if self.theme_preference=='system' else self.theme_preference)
         colors=PALETTES[self.resolved_theme]
+        if self.embedded:
+            colors=colors | {'background':'#f5f8f9','accent':'#146a60','accent_hover':'#10564f',
+                             'primary':'#146a60','primary_hover':'#10564f',
+                             'selected':'#edf7f4','selection':'#d8eee7'}
         palette=QPalette(self.palette())
         roles={'Window':'background','WindowText':'text','Base':'surface','AlternateBase':'raised',
                'Text':'text','Button':'raised','ButtonText':'text','Highlight':'selection',
@@ -408,23 +446,49 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.auxiliary_view.set_colors(colors)
         self.update()
 
-    def submit(self,fn,done,operation=False):
-        job=Worker(fn)
+    def submit(self,fn,done,operation=False,*,title='读取本地研究记录',cancellable=False):
+        if self.closing:return
+        job=Worker(fn,done,title,operation,cancellable)
         self.jobs.add(job)
-        def finish(value):
-            self.jobs.discard(job)
-            done(value)
-        def fail(message):
-            self.jobs.discard(job)
-            if operation:
-                self.busy=False
-                self.update_button.setEnabled(True)
-            self.status_label.setText('处理失败：'+message)
-            self.refresh_watches()
-        job.signals.done.connect(finish)
-        job.signals.error.connect(fail)
-        job.signals.progress.connect(self.status_label.setText)
+        job.signals.done.connect(self.finish_job, Qt.ConnectionType.QueuedConnection)
+        job.signals.progress.connect(self.job_progress, Qt.ConnectionType.QueuedConnection)
         self.pool.start(job)
+
+    @Slot(object, str)
+    def job_progress(self,job,message):
+        if job in self.jobs:
+            job.detail=message
+            if not job.cancel.is_set():self.status_label.setText(message)
+
+    @Slot(object, object, str)
+    def finish_job(self,job,value,error):
+        self.jobs.discard(job)
+        if job.operation:
+            self.busy=False
+            self.update_button.setEnabled(True)
+        cancelled=job.cancel.is_set()
+        if cancelled or error:
+            detail = '已停止，已完成的写入保留' if cancelled else f'未完成：{error}'
+            if cancelled and isinstance(value,dict):detail=value.get('message',detail)
+            self.last_task=f'{job.title} · {detail}'
+            self.status_label.setText(self.last_task)
+            if not self.closing and job.operation:self.check_source_version()
+        else:
+            if job.operation or job.title=='持仓记录备份':
+                detail=value.get('message') if isinstance(value,dict) else None
+                self.last_task=f'{job.title} · {detail or "已完成"}'
+            if not self.closing:job.callback(value)
+        if self.closing and not self.embedded and not self.jobs:
+            QTimer.singleShot(0,self.close)
+
+    def background_tasks(self):
+        return [(job.title, '正在取消，等待当前步骤返回' if job.cancel.is_set() else job.detail,
+                 job.started, job.cancellable and not job.cancel.is_set())
+                for job in sorted(self.jobs,key=lambda item:item.started)]
+
+    def cancel_background(self):
+        for job in self.jobs:
+            if job.cancellable:job.cancel.set()
 
     def refresh_watches(self):
         selected=self.current or self.store.setting('selected')
@@ -461,7 +525,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
                 self.cache[ident]=report
                 self.history_cache[ident]=history
             self.refresh_watches()
-        self.submit(load,ready)
+        self.submit(load,ready,title='预读关注证券和历史报告',cancellable=True)
 
     def selection_changed(self,item,old):
         if not item:return
@@ -475,7 +539,8 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         if ident not in self.cache:
             self.display(None)
             generation=self.generation
-            self.submit(lambda _: (self.store.report(ident),self.store.history(ident)),lambda value:self.loaded(ident,value) if generation==self.generation else None)
+            self.submit(lambda _: (self.store.report(ident),self.store.history(ident)),lambda value:self.loaded(ident,value) if generation==self.generation else None,
+                        title='读取所选证券历史',cancellable=True)
         else:
             self.set_history(self.history_cache.get(ident,[]))
             self.display(self.cache[ident])
@@ -504,7 +569,8 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         latest=self.cache.get(ident)
         if latest and latest['id']==rid:self.display(latest)
         else:
-            self.submit(lambda _:self.store.report(ident,rid),lambda r:self.display(r) if self.current==ident and self.date_select.currentData()==rid else None)
+            self.submit(lambda _:self.store.report(ident,rid),lambda r:self.display(r) if self.current==ident and self.date_select.currentData()==rid else None,
+                        title='读取历史报告',cancellable=True)
 
     def display(self,report):
         self.displayed_report=report
@@ -618,10 +684,10 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             self.refresh_watches()
             self.status_label.setText('已添加；点击“更新全部分析”生成首份报告。')
             if self.auto_box.isChecked():QTimer.singleShot(0,self.auto_check)
-        self.submit(lambda _:candidates(self.project,code),selected)
+        self.submit(lambda _:candidates(self.project,code),selected,title='识别证券代码',cancellable=True)
 
     def update_all(self):
-        if self.busy:return
+        if self.busy or self.closing:return
         self.busy=True
         self.update_button.setEnabled(False)
         self.status_label.setText('后台检查全部关注证券；仍可切换查看已有报告。')
@@ -639,7 +705,8 @@ class MainWindow(ResearchWorkspace,QMainWindow):
                 self.model_console.predictions.setRowCount(0)
                 self.model_console.notice.setText('模型参考未更新：'+summary['model_reference_error'])
                 self.status_label.setText(self.status_label.text()+' 模型参考未更新：'+summary['model_reference_error'])
-        self.submit(lambda progress:Engine(self.project,self.store).run(progress),finished,operation=True)
+        self.submit(lambda progress:Engine(self.project,self.store).run(progress),finished,operation=True,
+                    title='更新关注证券及模型参考',cancellable=True)
 
     def check_source_version(self):
         from dayline_research.desktop.freshness import inspect_project
@@ -654,12 +721,14 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             self.source_version_label.setText('行情日期检查失败：'+str(exc))
             return None
 
-    def startup_check(self):
-        # Source/download freshness is checked once per window launch.
-        # Cached-analysis checks below may also run after adding a watch.
+    def startup_check(self,*,download=False):
+        if self.closing:return
         result=self.check_source_version()
         if not result or not result['download_due']:
             self.auto_check()
+            return
+        if not download and (self.embedded or not self.auto_box.isChecked()):
+            self.source_version_label.setText(f"{result['message'].split('；已过15:45',1)[0]}；可点「检查及补日线」")
             return
         if self.busy:
             self.source_version_label.setText(result['message']+'；分析任务进行中，本次未并发下载')
@@ -677,10 +746,11 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             if summary['issues']:text+=f"；{len(summary['issues'])}项待核对，详见 source_download.json"
             self.source_version_label.setText(text)
             self.auto_check()
-        self.submit(lambda progress:update_source(self.project,watches,self.store.root,progress),finished,operation=True)
+        self.submit(lambda progress:update_source(self.project,watches,self.store.root,progress),finished,operation=True,
+                    title='补通达信盘后日线',cancellable=True)
 
     def auto_check(self):
-        if not self.auto_box.isChecked() or self.busy or self.jobs or not self.store.watches():return
+        if self.closing or not self.auto_box.isChecked() or self.busy or self.jobs or not self.store.watches():return
         from dayline_research.desktop.paths import market_paths
         from datetime import timezone,timedelta
         try:source,directories=market_paths(self.project)
@@ -722,7 +792,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.display(self.displayed_report)
         self.status_label.setText('记账已保存；误填可修改、删除或撤销。技术报告未被改写。')
         backup=self.store.root/'backups'/f'{datetime.now():%Y%m%d_%H%M%S_%f}_记账备份.zip'
-        self.submit(lambda _:str(self.store.backup(backup)),lambda _:None)
+        self.submit(lambda _:str(self.store.backup(backup)),lambda _:None,title='持仓记录备份')
 
     def edit_trade(self,edit=False):
         if not self.current:return
@@ -828,9 +898,19 @@ class MainWindow(ResearchWorkspace,QMainWindow):
 
     def closeEvent(self,event):
         if self.jobs:
-            QMessageBox.information(self,'后台处理中','请等待本次保存完成后关闭，避免中断研究记录。')
+            if not self.closing:
+                tasks='\n'.join(f'{name} · {detail} · 已用 {int(time.monotonic()-started)} 秒'
+                                for name,detail,started,_ in self.background_tasks())
+                if QMessageBox.question(self,'关闭日线研究台',tasks+'\n\n取消可停止的任务，其余任务收尾后自动关闭？') == QMessageBox.StandardButton.Yes:
+                    self.closing=True
+                    self.cancel_background()
+                    self.status_label.setText('正在收尾，任务结束后自动关闭。')
             event.ignore()
             return
-        self.store.set_setting('geometry',[self.width(),self.height()])
-        self.store.set_setting('note_drafts',self.note_drafts)
+        self.save_window_state()
         super().closeEvent(event)
+
+    def save_window_state(self):
+        self.closing=True
+        if not self.embedded:self.store.set_setting('geometry',[self.width(),self.height()])
+        self.store.set_setting('note_drafts',self.note_drafts)

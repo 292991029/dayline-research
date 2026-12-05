@@ -3,6 +3,8 @@ import html
 import json
 from pathlib import Path
 
+TASK_LABELS = {}
+
 
 def read_index(project, data):
     path = data / 'research-index.json'

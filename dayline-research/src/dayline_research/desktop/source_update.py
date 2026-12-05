@@ -11,6 +11,7 @@ from dayline_research.adapters.tdx_daily import PackageNotPublished, fetch_packa
 from dayline_research.desktop.freshness import TZ, inspect_project, is_session
 from dayline_research.desktop.paths import market_paths
 from dayline_research.desktop.store import atomic_text
+from dayline_research.desktop.task_control import TaskCancelled
 
 
 def update_targets(project,watches):
@@ -96,7 +97,6 @@ def update_source(project: Path, watches, state_root: Path, progress=lambda _: N
               'packages': [], 'issues': [], 'source_before': initial}
     if not initial['download_due']:
         return result
-    fetcher = fetcher or fetch_package
     from PySide6.QtCore import QLockFile
     state_root = Path(state_root)
     state_root.mkdir(parents=True, exist_ok=True)
@@ -121,10 +121,16 @@ def update_source(project: Path, watches, state_root: Path, progress=lambda _: N
         result['model_input_targets']=len(model_only)
         run = now.astimezone(TZ).strftime('%Y%m%dT%H%M%S%f')
         backup = state_root/'source-downloads/backups'/run
-        for session in sessions:
-            progress(f'下载通达信单日增量 {session}；不启动客户端')
+        for i, session in enumerate(sessions, 1):
+            step = f'{i}/{len(sessions)} 日 · {session}'
+            message = f'{step} · 读取缓存或下载（网络空闲超时 25 秒）'
+            progress(message)
             try:
-                quotes, evidence = fetcher(session, state_root/'source-downloads/packages')
+                cache = state_root/'source-downloads/packages'
+                if fetcher is None:
+                    quotes, evidence = fetch_package(session, cache, checkpoint=lambda: progress(message))
+                else:
+                    quotes, evidence = fetcher(session, cache)
             except PackageNotPublished as exc:
                 result.update(status='pending', message=str(exc))
                 break
@@ -150,12 +156,16 @@ def update_source(project: Path, watches, state_root: Path, progress=lambda _: N
                 if not path.is_file():
                     result['issues'].append(f'{ident} 缺少历史文件，未创建只有单日的伪完整历史')
                     continue
-                prepared.append((path, record, backup/market/path.name))
-            for path, record, saved in prepared:
+                prepared.append((index, path, record, backup/market/path.name))
+            prepared.sort(key=lambda entry: entry[0])
+            for number, (_, path, record, saved) in enumerate(prepared, 1):
+                progress(f'{step} · 写入行情 {number}/{len(prepared)}')
                 if append_record(path, record, saved):result['appended'] += 1
         else:
             result.update(status='updated', message=f"盘后增量处理完成，追加 {result['appended']} 条日线")
         result['backup_directory'] = str(backup)
+    except TaskCancelled:
+        result.update(status='cancelled', message=f"已停止日线补录，保留已追加的 {result['appended']} 条日线")
     except (ValueError, OSError, OverflowError, struct.error) as exc:
         result.update(status='failed', message=f'增量更新未完成：{exc}')
     finally:

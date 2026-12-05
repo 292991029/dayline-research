@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from threading import Event
 
@@ -186,8 +187,11 @@ class FactReview(QDialog):
 
 
 class Window(QMainWindow):
-    def __init__(self, settings, store):
+    def __init__(self, settings, store, *, embedded=False):
         super().__init__()
+        self.embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.settings, self.store = settings, store
         def open_dayline():
             import sys
@@ -195,9 +199,13 @@ class Window(QMainWindow):
             script = self.settings.project.parent / 'dayline.py'
             if script.is_file():
                 QProcess.startDetached(sys.executable, ['-B', str(script)])
-        self.menuBar().addAction('Dayline 首页', open_dayline)
+        if not embedded:
+            self.menuBar().addAction('Dayline 首页', open_dayline)
         self.service = Service(settings, store)
         self.worker = None
+        self.task_started = 0.0
+        self.task_name = ''
+        self.last_task = ''
         self.closing = False
         self.scope = 'global'
         self.setWindowTitle('宏观研究台 · 独立资料与研究')
@@ -211,8 +219,9 @@ class Window(QMainWindow):
         heading.setObjectName('heading')
         subtitle = QLabel('资料持续积累，研究按需进行。技术计算在另一套工程中独立运行。')
         subtitle.setObjectName('muted')
-        layout.addWidget(heading)
-        layout.addWidget(subtitle)
+        if not embedded:
+            layout.addWidget(heading)
+            layout.addWidget(subtitle)
         toolbar = QHBoxLayout()
         self.action_buttons = []
         for caption, callback in [('本地检查', self.start_local),
@@ -380,6 +389,8 @@ class Window(QMainWindow):
         self.tabs.setCurrentWidget(self.tracking_panel)
         self.tracking_panel.pages.setCurrentIndex(3)
         self.worker = LocalCheckThread(self.tracking_panel.tracking, self.scope, self)
+        self.task_started = time.monotonic()
+        self.task_name = '核对本地证据'
         self.worker.done.connect(self.local_done)
         self.worker.finished.connect(self.after_finished)
         for button in self.action_buttons:
@@ -895,6 +906,8 @@ class Window(QMainWindow):
         if self.worker and self.worker.isRunning():
             raise MacroError('已有任务运行。')
         self.worker = TaskThread(self.service, ident, self)
+        self.task_started = time.monotonic()
+        self.task_name = label(self.store.task(ident)['kind'])
         self.worker.done.connect(self.task_done)
         self.worker.finished.connect(self.after_finished)
         for button in self.action_buttons:
@@ -927,14 +940,38 @@ class Window(QMainWindow):
             self.refresh()
 
     def task_done(self, message):
+        self.last_task = f'{self.task_name} · {message}'
         self.status.setText(message)
         self.refresh()
 
     def after_finished(self):
         for button in self.action_buttons:
             button.setEnabled(True)
-        if self.closing:
+        if self.closing and not self.embedded:
             self.close()
+
+    def background_tasks(self):
+        worker = self.worker
+        if not worker or not worker.isRunning():
+            return []
+        stopping = worker.cancel_event.is_set()
+        detail = '正在核对已保存的材料'
+        if worker.ident is not None:
+            row = self.store.task(worker.ident)
+            duration = self.settings.budget['run_timeout_seconds']
+            remaining = max(0, duration - int(time.monotonic() - self.task_started))
+            detail = f"{row['detail']} · 距运行时限约 {remaining} 秒"
+        if stopping:
+            detail = '已请求取消，等待当前步骤返回'
+        return [(self.task_name, detail, self.task_started, not stopping)]
+
+    def cancel_background(self):
+        worker = self.worker
+        if worker and worker.isRunning():
+            worker.cancel_event.set()
+            if worker.ident is not None:
+                self.store.cancel(worker.ident)
+            self.status.setText('已请求取消，等待当前步骤返回。')
 
     def export_report(self):
         row = self._row(self.reports, self.report_rows, 'task_id')
@@ -950,9 +987,7 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
             self.closing = True
-            self.worker.cancel_event.set()
-            if self.worker.ident is not None:
-                self.store.cancel(self.worker.ident)
+            self.cancel_background()
             self.status.setText('正在停止后台任务，结束后关闭窗口。')
             event.ignore()
         else:
@@ -983,7 +1018,7 @@ QLabel#status { background: #e9f0eb; color: #355746; padding: 10px; border-radiu
 '''
 
 
-def configure_app(app):
+def configure_app(app, *, standalone=True):
     # Explicit registration also works in sandbox/offscreen sessions lacking font enumeration.
     # BEGIN PATH-REDACTED: WINDIR; see docs/PATH_REDACTION.md
     for path in [Path('%WINDIR%/Fonts/msyh.ttc'), Path('%WINDIR%/Fonts/msyhbd.ttc')]:
@@ -992,7 +1027,8 @@ def configure_app(app):
             QFontDatabase.addApplicationFont(str(path))
     app.setFont(QFont('Microsoft YaHei', 10))
     app.setStyle('Fusion')
-    app.setStyleSheet(STYLE)
+    if standalone:
+        app.setStyleSheet(STYLE)
 
 
 def launch(settings, store, *, review_task=None):

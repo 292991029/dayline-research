@@ -50,6 +50,8 @@ def local_time(value):
 
 
 class TaskPage(QWidget):
+    task_title = '处理本地研究记录'
+
     def __init__(self, host):
         super().__init__()
         self.host = host
@@ -63,7 +65,7 @@ class TaskPage(QWidget):
         if exclusive:
             self.host.busy = True
             self.host.update_button.setEnabled(False)
-        self.notice.setText("后台处理中……")
+        self.notice.setText(f"{self.task_title} · 执行中")
 
         def work(progress):
             try:
@@ -72,9 +74,6 @@ class TaskPage(QWidget):
                 return {"ok": False, "error": str(exc)}
 
         def finish(result):
-            if exclusive:
-                self.host.busy = False
-                self.host.update_button.setEnabled(True)
             if not result["ok"]:
                 if hasattr(self, "refresh_status"):
                     self.refresh_status()
@@ -84,7 +83,7 @@ class TaskPage(QWidget):
             self.notice.setText("已完成")
             done(result["value"])
 
-        self.host.submit(work, finish)
+        self.host.submit(work, finish, title=self.task_title, operation=exclusive)
 
     def text_dialog(self, title, text, markdown=False):
         dialog = QDialog(self)
@@ -101,6 +100,8 @@ class TaskPage(QWidget):
 
 
 class ReviewPage(TaskPage):
+    task_title = '核对研究复盘'
+
     def __init__(self, host):
         super().__init__(host)
         self.service = ReviewService(host.project, host.store)
@@ -367,6 +368,8 @@ class ReviewPage(TaskPage):
 
 
 class BackupPage(TaskPage):
+    task_title = '处理研究备份'
+
     def __init__(self, host):
         super().__init__(host)
         self.archive = None

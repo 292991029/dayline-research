@@ -12,6 +12,7 @@ from pathlib import Path
 from dayline_research.adapters.tdx_daily import DailyQuote, PackageNotPublished, fetch_package, parse_package
 from dayline_research.desktop.freshness import TZ
 from dayline_research.desktop.source_update import append_record, update_source
+from dayline_research.desktop.task_control import TaskCancelled
 
 
 DAY = date(2026, 11, 4)
@@ -85,6 +86,24 @@ class DailyPackageTests(unittest.TestCase):
 
 
 class SourceUpdateTests(unittest.TestCase):
+    def test_cancel_before_last_benchmark_preserves_retry_eligibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project, source = project_at(root)
+
+            def fetcher(day, cache):
+                return {ident: quote(ident, day) for ident in ('sh.000001', 'sz.399001')}, {}
+
+            def progress(message):
+                if message.endswith('2/2'):
+                    raise TaskCancelled()
+
+            stopped = update_source(project, [], root/'state', progress, now=NOW, fetcher=fetcher)
+            self.assertEqual((stopped['status'], stopped['appended']), ('cancelled', 1))
+            self.assertTrue(stopped['source_after']['download_due'])
+            retry = update_source(project, [], root/'state', now=NOW, fetcher=fetcher)
+            self.assertEqual((retry['status'], retry['appended']), ('updated', 1))
+
     def test_append_preserves_every_old_byte_backup_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp);path = root/'stock.day';saved = root/'backup/stock.day'

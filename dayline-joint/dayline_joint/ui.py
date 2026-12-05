@@ -3,8 +3,9 @@ import html
 import json
 from pathlib import Path
 import sys
+import time
 
-from PySide6.QtCore import QProcess, Qt, QUrl
+from PySide6.QtCore import QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
@@ -21,6 +22,14 @@ WORKBENCHES = (
     ('技术研究台', 'dayline-research/tools/desktop_app.py'),
     ('宏观研究台', 'dayline-macro/tools/macro_app.py'),
 )
+TASK_LABELS = {
+    'run-daily': '运行每日研究', 'export-technical': '导出技术快照',
+    'export-macro': '导出宏观快照', 'import': '校验并导入快照', 'build-cards': '更新研究卡',
+    'review-due': '复盘到期批次', 'run-study': '评价模拟账户',
+    'freeze-decision': '登记研究批次', 'freeze-protocol': '冻结研究协议',
+    'protocol-prepare': '准备晚间研究协议', 'import-holdings': '核对持仓导入',
+    **research_home.TASK_LABELS,
+}
 
 
 def escaped(value):
@@ -28,8 +37,11 @@ def escaped(value):
 
 
 class Window(QMainWindow):
-    def __init__(self, project, data, *, home=False):
+    def __init__(self, project, data, *, home=False, embedded=False):
         super().__init__()
+        self.embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.project = Path(project)
         self.data = Path(data)
         self.store = Store(data)
@@ -39,18 +51,22 @@ class Window(QMainWindow):
         self.jobs = []
         self.errors = []
         self.cancelled = False
+        self.closing = False
+        self.last_task = ''
         page = QWidget()
         self.setCentralWidget(page)
         layout = QVBoxLayout(page)
         toolbar = QHBoxLayout()
         layout.addLayout(toolbar)
         self.buttons = []
-        for title, entry in WORKBENCHES:
-            button = QPushButton(title)
-            button.clicked.connect(lambda checked=False, script=entry: self.launch_workbench(script))
-            toolbar.addWidget(button)
+        if not embedded:
+            for title, entry in WORKBENCHES:
+                button = QPushButton(title)
+                button.clicked.connect(lambda checked=False, script=entry: self.launch_workbench(script))
+                toolbar.addWidget(button)
         toolbar.addStretch()
         self.cancel = QPushButton('取消')
+        self.cancel.setVisible(not embedded)
         self.cancel.setEnabled(False)
         self.cancel.clicked.connect(self.stop)
         toolbar.addWidget(self.cancel)
@@ -193,9 +209,11 @@ class Window(QMainWindow):
                 group = f"原组{row['group'] + 1} · 排名{row['rank']}" if row['group'] is not None else '持仓'
                 text.append(f"{row['security']} · {group} · {label[row['code']]} · {row['event']['reason']}")
         decisions = self.store.records('evening_decision')
+        self.batch_summary = text[0]
         if decisions:
             key, item, _ = decisions[-1]
-            text.append(f"\n最近实验批次 {item['session']} · {decision_status(self.store, key, item)}")
+            self.batch_summary = f"最近实验批次 {item['session']} · {decision_status(self.store, key, item)}"
+            text.append('\n'+self.batch_summary)
         evaluations = self.store.records('evening_evaluation')
         if evaluations:
             _, body, _ = evaluations[-1]
@@ -346,7 +364,7 @@ class Window(QMainWindow):
         self.start([['review-due'], ['run-study']])
 
     def start(self, jobs):
-        if self.cancel.isEnabled():
+        if self.child or self.closing:
             self.status.setText('等当前任务完成后再运行。')
             return
         self.jobs = jobs[:]
@@ -362,11 +380,17 @@ class Window(QMainWindow):
             for button in self.buttons:
                 button.setEnabled(True)
             self.cancel.setEnabled(False)
-            self.status.setText('已取消' if self.cancelled else ' | '.join(self.errors) or '已完成')
+            message = '已取消' if self.cancelled else ' | '.join(self.errors) or '已完成'
+            self.last_task = f"{TASK_LABELS.get(self.task[0], self.task[0])} · {message}"
+            self.status.setText(message)
             self.refresh()
+            if self.closing and not self.embedded:
+                QTimer.singleShot(0, self.close)
             return
         self.task = self.jobs.pop(0)
-        self.status.setText('正在处理 ' + self.task[0])
+        self.task_started = time.monotonic()
+        self.status.setText('正在处理 ' + TASK_LABELS.get(self.task[0], self.task[0]))
+        self.cancel.setEnabled(self.task[0] != 'run-daily')
         self.child = QProcess(self)
         self.child.finished.connect(self.finished)
         self.child.errorOccurred.connect(self.process_error)
@@ -386,7 +410,8 @@ class Window(QMainWindow):
                 except ValueError:
                     pass
             self.errors.append(message.splitlines()[-1] if message else f'{self.task[0]} 失败')
-        elif not self.cancelled and self.task[0] == 'import-holdings' and '--preview' in self.task:
+        elif (not self.cancelled and not self.closing and self.task[0] == 'import-holdings'
+              and '--preview' in self.task):
             result = json.loads(bytes(child.readAllStandardOutput()).decode('utf-8'))
             sample = '\n'.join(f"{row['security']} · {row['quantity']}股" for row in result['rows'])
             question = f"将导入 {result['count']} 条持仓记录。\n\n{sample}"
@@ -410,14 +435,32 @@ class Window(QMainWindow):
             self.next_job()
 
     def stop(self):
-        self.cancelled = True
-        if self.child:
+        if self.child and self.task[0] != 'run-daily':
+            self.cancelled = True
             self.child.kill()
+
+    def background_tasks(self):
+        if self.child is None:
+            return []
+        can_stop = self.task[0] != 'run-daily' and not self.cancelled
+        detail = '执行中 · 暂无可靠预计'
+        if self.cancelled:
+            detail = '正在取消'
+        elif self.task[0] == 'run-daily':
+            detail = '正在检查行情、推断或封口 · 单个子步骤限时 180 秒'
+        elif self.jobs:
+            detail = f'执行中 · 后续还有 {len(self.jobs)} 步'
+        return [(TASK_LABELS.get(self.task[0], self.task[0]), detail, self.task_started, can_stop)]
+
+    cancel_background = stop
 
     def closeEvent(self, event):
         if self.child:
+            self.closing = True
             self.stop()
-            self.child.waitForFinished(1000)
+            self.status.setText('正在收尾，任务结束后自动关闭。')
+            event.ignore()
+            return
         super().closeEvent(event)
 
 

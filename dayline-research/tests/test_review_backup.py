@@ -432,7 +432,7 @@ class MaintenanceUITests(MaintenanceFixture):
                     "failed": 0,
                     "quality_review": self.review.listing(),
                 }
-                window.submit = lambda fn, done, operation=False: done(summary)
+                window.submit = lambda fn, done, **options: done(summary)
                 with patch.object(window, "warm_cache"):
                     window.update_all()
                 self.assertEqual(len(window.review_page.events), 1)

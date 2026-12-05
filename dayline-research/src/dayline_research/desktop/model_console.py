@@ -12,6 +12,8 @@ from dayline_research.research.alpha.runtime import (
 )
 
 class ModelConsole(TaskPage):
+    task_title = '处理模型验证与参考'
+
     def __init__(self,host):
         super().__init__(host)
         layout=QVBoxLayout(self)

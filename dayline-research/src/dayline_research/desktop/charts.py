@@ -7,8 +7,9 @@ from dayline_research.desktop.scrolling import scroll_page
 
 class CandleChart(QWidget):
     rangeChanged=Signal(int)
-    def __init__(self):
+    def __init__(self, *, scroll_workbench=False):
         super().__init__()
+        self.scroll_workbench=scroll_workbench
         self.setMinimumSize(420,410)
         self.view_count=120
         self.view_end=None
@@ -48,6 +49,9 @@ class CandleChart(QWidget):
         self.update()
 
     def wheelEvent(self,event):
+        if self.scroll_workbench and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            scroll_page(self,event,outermost=True)
+            return
         # Qt can keep delivering an active wheel stream to its original target.
         # Use the current global position and visible region, not focus or the
         # original receiver, so leaving the chart restores page scrolling.

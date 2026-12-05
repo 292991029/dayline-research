@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dayline_research.desktop.task_control import TaskCancelled
+
 import json
 import math
 import tomllib
@@ -258,6 +260,8 @@ class Engine:
                 try:
                     summary['model_reference'] = infer(self.project,
                         [w['id'] for w in self.store.watches()],progress,data_root=self.store.root)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     summary['model_reference_error'] = str(exc)
             return summary
@@ -314,6 +318,7 @@ class Engine:
                 count = 0
                 latest_rejection = None
                 for day in dates:
+                    progress(f"{num + 1}/{len(watches)} {w['name']}：分析 {day:%Y-%m-%d}")
                     part = frame.loc[:day]
                     if part.volume.iloc[-1] <= 0:
                         continue
@@ -403,6 +408,8 @@ class Engine:
                     w["id"]
                 )
                 summary["items"].append({"id": w["id"], "reports": count})
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 summary["failed"] += 1
                 self.store.status(w["id"], "处理失败", str(exc))
