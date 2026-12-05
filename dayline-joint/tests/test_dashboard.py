@@ -11,6 +11,7 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from dayline_joint import dashboard
+from dayline_joint.portfolio_ui import HoldingDialog
 from dayline_joint.ui import Window as JointWindow
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -40,6 +41,7 @@ class DashboardTest(unittest.TestCase):
             macro = MacroWindow(settings, Store(settings.data), embedded=True)
             joint = JointWindow(PROJECT, root / 'joint', home=True, embedded=True)
             workbench = dashboard.Dashboard(technical, macro, joint)
+            workbench.resize(1180, 710)
             workbench.show()
             try:
                 app.processEvents()
@@ -52,6 +54,22 @@ class DashboardTest(unittest.TestCase):
                 )
                 app.sendEvent(workbench.scroll.viewport(), wheel)
                 self.assertGreater(workbench.scroll.verticalScrollBar().value(), 0)
+                self.assertIs(workbench.stack.currentWidget(), workbench.home)
+                workbench.navigate('宏观详情')
+                self.assertTrue(macro.isVisible())
+                workbench.navigate('今日')
+                self.assertIs(workbench.stack.currentWidget(), workbench.home)
+                entry = HoldingDialog(workbench.portfolio, '测试账户', '')
+                entry.market.setCurrentIndex(entry.market.findData('sz'))
+                entry.security.setText('000001')
+                entry.quantity.setText('200')
+                entry.sellable.setText('100')
+                entry.cost.setText('12.45')
+                entry.save()
+                workbench.portfolio.refresh()
+                workbench.portfolio.account.setEditText('测试账户')
+                self.assertEqual(workbench.portfolio.table.item(0, 0).text(), 'sz.000001')
+                self.assertEqual(workbench.portfolio.table.item(0, 1).text(), '200')
 
                 def wait_for_cancel(progress):
                     for _ in range(300):

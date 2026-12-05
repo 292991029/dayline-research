@@ -3,8 +3,9 @@ from datetime import datetime
 import json
 from pathlib import Path
 import sys
+import time
 
-from PySide6.QtCore import QProcess, QUrl
+from PySide6.QtCore import QProcess, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication,QComboBox,QFileDialog,QHBoxLayout,QInputDialog,
                               QLabel,QMainWindow,QMessageBox,QPlainTextEdit,QPushButton,
@@ -19,10 +20,13 @@ STATES={'draft':'草案','frozen':'已冻结','running':'运行中','completed':
 
 
 class Window(QMainWindow):
-    def __init__(self,project,root,entry):
+    def __init__(self,project,root,entry,*,embedded=False):
         super().__init__()
+        if embedded:self.setWindowFlags(Qt.WindowType.Widget)
         self.project,self.reg,self.entry=project,Registry(root),entry
         self.proc=None; self.command=None; self.pending=[]; self.last_review=None
+        self.last_task=''
+        self.stopping=False
         self.setWindowTitle('Dayline 模型实验中心'); self.resize(1280,800); self.setMinimumSize(900,600)
         page=QWidget(); self.setCentralWidget(page); lay=QVBoxLayout(page)
         row=QHBoxLayout(); lay.addLayout(row)
@@ -156,6 +160,8 @@ class Window(QMainWindow):
     def start(self,command,*args):
         if self.proc is not None: return
         self.command=command; self.stdout=bytearray(); self.stderr=bytearray()
+        self.started=time.monotonic()
+        self.stopping=False
         self.proc=QProcess(self)
         self.proc.setProgram(sys.executable)
         self.proc.setArguments(['-X','utf8','-B',str(self.entry),'--root',str(self.reg.root),command,*args])
@@ -197,14 +203,26 @@ class Window(QMainWindow):
                 self.ids.setCurrentIndex(max(0,self.ids.findData(result['id'])))
             if self.command=='preflight': self.views['实验概览'].setPlainText(self.pretty(result))
             self.notice.setText('操作完成。'+(' 历史门槛未通过。' if result.get('gate',{}).get('status')=='failed' else ''))
+        self.last_task=f'模型实验 · {self.notice.text()}'
 
     def stop(self):
         if self.current() and self.proc:
             from .runner import cancel_run
             try:
                 cancel_run(self.reg,self.current())
+                self.stopping=True
                 self.notice.setText('已请求取消，正在结束训练进程。')
             except (ValueError,OSError) as exc: self.notice.setText(str(exc))
+
+    def background_tasks(self):
+        if self.proc is None:
+            return []
+        name={'run':'历史拟合','resume':'恢复拟合','prepare-candidate':'准备候选'}.get(self.command,self.command)
+        return [(name,self.notice.text(),self.started,self.cancel.isEnabled() and not self.stopping)]
+
+    def cancel_background(self):
+        if self.cancel.isEnabled() and not self.stopping:
+            self.stop()
 
     def closeEvent(self,event):
         if self.proc is not None:

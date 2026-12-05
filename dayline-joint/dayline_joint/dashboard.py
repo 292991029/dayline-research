@@ -6,34 +6,54 @@ import time
 from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from . import research_home
+from .portfolio_ui import PortfolioPanel
+from .store import CHINA, clock
 
 STYLE = """
-QWidget#daylineShell, QWidget#daylinePage { background: #edf2f4; }
-QScrollArea#daylineScroll { border: none; background: #edf2f4; }
-QFrame#daylineHeader { background: #152f3d; border-radius: 15px; }
-QLabel#daylineTitle { color: #ffffff; font-size: 30px; font-weight: 700; }
-QLabel#daylineSubtitle { color: #b7ced8; font-size: 13px; }
+QWidget#daylineShell, QWidget#daylinePage, QStackedWidget#daylineStack { background: #f5f5f0; }
+QScrollArea#daylineScroll { border: none; background: #f5f5f0; }
+QFrame#daylineHeader { background: #1e2628; }
+QLabel#daylineTitle { color: #f4f5ec; font-size: 26px; font-weight: 750; }
+QLabel#daylineSubtitle { color: #a6b2ac; font-size: 12px; }
 QPushButton[daylineNav="true"] {
-    color: #e5f4f7; background: #294654; padding: 9px 15px; border: 1px solid #436372;
-    border-radius: 7px; font-weight: 600;
+    color: #dce4db; background: transparent; text-align: left; padding: 10px 12px;
+    border: 1px solid transparent; border-radius: 7px; font-size: 13px;
 }
-QPushButton[daylineNav="true"]:hover { background: #395e6e; }
+QPushButton[daylineNav="true"]:hover { background: #303b3a; }
+QPushButton[daylineNav="true"]:checked { color: #edffdd; background: #34453d; border-color: #46574b; }
 QFrame#daylineActivity, QFrame#daylineCard, QFrame#daylineSection {
-    background: #ffffff; border: 1px solid #d6e1e6; border-radius: 12px;
+    background: #fffefa; border: 1px solid #dddfd5; border-radius: 12px;
 }
-QFrame#daylineActivity[active="true"] { border-color: #63a494; background: #f1faf6; }
-QLabel#daylineActivityText, QLabel#daylineCardText { color: #385560; font-size: 13px; }
-QLabel#daylineSectionTitle { color: #163845; font-size: 21px; font-weight: 700; }
-QLabel#daylineCardValue { color: #163845; font-size: 20px; font-weight: 650; }
-QLabel#daylineCardTitle { color: #286f67; font-size: 13px; font-weight: 650; }
+QFrame#daylineActivity[active="true"] { border-color: #a4b98c; background: #f0f6e8; }
+QLabel#daylineHeading { color: #202b27; font-size: 34px; font-weight: 750; }
+QLabel#daylineSectionTitle { color: #202b27; font-size: 20px; font-weight: 730; }
+QLabel#daylineCardValue { color: #253a2d; font-size: 15px; font-weight: 700; }
+QLabel#daylineCardTitle { color: #50734e; font-size: 12px; font-weight: 740; }
+QLabel#daylineActivityText, QLabel#daylineCardText, QLabel#ledgerCaption { color: #535f55; font-size: 13px; }
+QFrame#daylineRule { color: #e5e8db; }
+QDialog#holdingEditor { background: #fffefa; }
+QComboBox#ledgerAccount, QDialog#holdingEditor QLineEdit, QDialog#holdingEditor QComboBox,
+QDialog#holdingEditor QDateEdit {
+    background: #fffefa; color: #27312b; border: 1px solid #d7dfd1; border-radius: 6px; padding: 6px 9px;
+}
+QTableWidget#ledgerTable { background: #fffefa; border: none; color: #27312b; selection-background-color: #e5eedb; selection-color: #263d28; }
+QTableWidget#ledgerTable QHeaderView::section { background: #f1f3ea; color: #4c5b4e; padding: 8px; border: none; font-weight: 650; }
+QTableWidget#ledgerTable::item { padding: 4px 7px; }
 QPushButton[daylineLink="true"] {
-    color: #146357; background: #edf7f4; border: 1px solid #d1ece5; border-radius: 6px;
+    color: #314e37; background: #eef3e8; border: 1px solid #dde6d6; border-radius: 7px;
     padding: 7px 12px; font-weight: 650;
 }
-QPushButton[daylineLink="true"]:hover { background: #dcefe9; }
+QPushButton[daylineLink="true"]:hover { background: #e1ecd6; }
+QPushButton[daylineLink="true"]:disabled { color: #79837b; border-color: #e5e8df; background: #f4f5ef; }
+QPushButton[daylinePrimary="true"] {
+    color: white; background: #36563a; border: 1px solid #36563a; border-radius: 8px;
+    padding: 9px 15px; font-weight: 700;
+}
+QPushButton[daylinePrimary="true"]:hover { background: #466a4a; }
 """
 
 
@@ -45,12 +65,22 @@ def label(text, name, *, wrap=False):
     return widget
 
 
+def button(text, callback, *, primary=False):
+    widget = QPushButton(text)
+    widget.setProperty('daylinePrimary' if primary else 'daylineLink', True)
+    widget.clicked.connect(callback)
+    return widget
+
+
 class Dashboard(QMainWindow):
     def __init__(self, technical, macro, joint):
         super().__init__()
         self.technical, self.macro, self.joint = technical, macro, joint
         self.sections = {}
         self.cards = {}
+        self.nav = {}
+        self.experiments = None
+        self.last_portfolio_refresh = 0.0
         self.closing = False
         self.activity_active = False
         self.setWindowTitle('Dayline · 研究工作台')
@@ -60,41 +90,29 @@ class Dashboard(QMainWindow):
         shell = QWidget()
         shell.setObjectName('daylineShell')
         self.setCentralWidget(shell)
-        root = QVBoxLayout(shell)
-        root.setContentsMargins(24, 15, 24, 14)
-        root.setSpacing(10)
+        root = QHBoxLayout(shell)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
         root.addWidget(self.header())
-        root.addWidget(self.activity_bar())
+        main = QVBoxLayout()
+        main.setContentsMargins(24, 13, 20, 12)
+        main.setSpacing(12)
+        root.addLayout(main, 1)
+        main.addWidget(self.activity_bar())
 
         self.scroll = QScrollArea()
         self.scroll.setObjectName('daylineScroll')
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        root.addWidget(self.scroll, 1)
-        page = QWidget()
-        page.setObjectName('daylinePage')
-        self.scroll.setWidget(page)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 2, 10, 10)
-        layout.setSpacing(14)
-
-        overview = QHBoxLayout()
-        overview.setSpacing(12)
-        for name in ('技术研究', '宏观研究', '联合研究'):
-            overview.addWidget(self.overview_card(name), 1)
-        layout.addLayout(overview)
-        for name, workbench in (
-            ('技术研究', technical), ('宏观研究', macro), ('联合研究', joint),
-        ):
-            panel = QFrame()
-            panel.setObjectName('daylineSection')
-            section = QVBoxLayout(panel)
-            section.setContentsMargins(14, 12, 14, 10)
-            section.addWidget(label(name, 'daylineSectionTitle'))
-            workbench.setMinimumHeight(740 if workbench is technical else 680)
-            section.addWidget(workbench)
-            layout.addWidget(panel)
-            self.sections[name] = panel
+        main.addWidget(self.scroll, 1)
+        self.stack = QStackedWidget()
+        self.stack.setObjectName('daylineStack')
+        self.scroll.setWidget(self.stack)
+        self.home = self.build_home()
+        self.stack.addWidget(self.home)
+        for name, workbench in (('技术详情', technical), ('宏观详情', macro), ('联合详情', joint)):
+            self.add_detail(name, workbench)
+        self.nav['今日'].setChecked(True)
         self.setStyleSheet(STYLE)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -104,19 +122,130 @@ class Dashboard(QMainWindow):
     def header(self):
         frame = QFrame()
         frame.setObjectName('daylineHeader')
-        line = QHBoxLayout(frame)
-        line.setContentsMargins(20, 12, 16, 12)
-        title = QVBoxLayout()
-        title.setSpacing(0)
-        title.addWidget(label('Dayline', 'daylineTitle'))
-        title.addWidget(label('技术行情  /  宏观证据  /  联合研究与复盘', 'daylineSubtitle'))
-        line.addLayout(title, 1)
-        for name in ('概览', '技术研究', '宏观研究', '联合研究'):
-            button = QPushButton(name)
-            button.setProperty('daylineNav', True)
-            button.clicked.connect(lambda checked=False, target=name: self.navigate(target))
-            line.addWidget(button)
+        frame.setFixedWidth(164)
+        nav = QVBoxLayout(frame)
+        nav.setContentsMargins(13, 22, 13, 16)
+        nav.setSpacing(5)
+        nav.addWidget(label('Dayline', 'daylineTitle'))
+        nav.addSpacing(24)
+        for name in ('今日', '持仓', '训练', '技术详情', '宏观详情', '联合详情'):
+            if name == '技术详情':
+                nav.addSpacing(17)
+                nav.addWidget(label('研究工具', 'daylineSubtitle'))
+            item = QPushButton(name)
+            item.setProperty('daylineNav', True)
+            item.setCheckable(True)
+            item.setAutoExclusive(True)
+            item.clicked.connect(lambda checked=False, target=name: self.navigate(target))
+            self.nav[name] = item
+            nav.addWidget(item)
+        nav.addStretch()
         return frame
+
+    def panel(self, name, action=None):
+        frame = QFrame()
+        frame.setObjectName('daylineCard')
+        box = QVBoxLayout(frame)
+        box.setContentsMargins(17, 14, 17, 15)
+        box.setSpacing(10)
+        head = QHBoxLayout()
+        head.addWidget(label(name, 'daylineSectionTitle'), 1)
+        if action is not None:
+            head.addWidget(action)
+        box.addLayout(head)
+        return frame, box
+
+    def build_home(self):
+        page = QWidget()
+        page.setObjectName('daylinePage')
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 6, 8, 14)
+        layout.setSpacing(16)
+        headline = QHBoxLayout()
+        headline.addWidget(label('今日研究', 'daylineHeading'), 1)
+        headline.addWidget(label(clock().astimezone(CHINA).date().isoformat(), 'daylineCardText'),
+                           alignment=Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(headline)
+
+        work = QHBoxLayout()
+        work.setSpacing(15)
+        self.portfolio = PortfolioPanel(self.joint)
+        self.portfolio_frame, positions = self.panel(
+            '我的持仓', button('＋ 登记持仓', lambda: self.portfolio.record(), primary=True))
+        positions.addWidget(self.portfolio)
+        positions.addStretch()
+        controls = QHBoxLayout()
+        controls.addWidget(button('导入持仓 CSV', self.joint.import_holdings))
+        controls.addStretch()
+        positions.addLayout(controls)
+        work.addWidget(self.portfolio_frame, 5)
+
+        self.training_frame, training = self.panel('训练与复盘', button('模型实验', self.open_experiments))
+        training_items = research_home.training_items(self.joint.project, self.joint.store)
+        for status, name, summary, link in training_items:
+            if training.count() > 1:
+                training.addWidget(self.rule())
+            row = QHBoxLayout()
+            row.addWidget(label(status, 'daylineCardTitle'))
+            row.addWidget(label(name, 'daylineCardValue', wrap=True), 1)
+            if link:
+                row.addWidget(button('查看', lambda checked=False, key=link: research_home.open_link(self.joint, key)))
+            training.addLayout(row)
+            if summary:
+                training.addWidget(label(summary, 'daylineCardText', wrap=True))
+        if not training_items:
+            training.addWidget(label('暂无研究记录。可以进入模型实验查看或新建实验。', 'daylineCardText', wrap=True))
+        training.addStretch()
+        links = QHBoxLayout()
+        links.addWidget(button('历轮记录', self.open_training_archive))
+        links.addStretch()
+        training.addLayout(links)
+        work.addWidget(self.training_frame, 4)
+        layout.addLayout(work)
+
+        research, rows = self.panel('研究概览')
+        for name, destination in (('技术研究', '技术详情'), ('宏观研究', '宏观详情'), ('联合研究', '联合详情')):
+            if rows.count() > 1:
+                rows.addWidget(self.rule())
+            row = QHBoxLayout()
+            title = label(name, 'daylineCardValue')
+            title.setMinimumWidth(105)
+            row.addWidget(title)
+            detail = label('', 'daylineCardText', wrap=True)
+            row.addWidget(detail, 1)
+            row.addWidget(button('打开详情', lambda checked=False, view=destination: self.navigate(view)))
+            rows.addLayout(row)
+            self.cards[name] = detail
+        layout.addWidget(research)
+        layout.addStretch()
+        return page
+
+    @staticmethod
+    def rule():
+        line = QFrame()
+        line.setObjectName('daylineRule')
+        line.setFrameShape(QFrame.Shape.HLine)
+        return line
+
+    def add_detail(self, name, workbench):
+        panel, contents = self.panel(name)
+        workbench.setMinimumHeight(720)
+        contents.addWidget(workbench, 1)
+        self.sections[name] = panel
+        self.stack.addWidget(panel)
+
+    def open_training_archive(self):
+        self.joint.tabs.setCurrentWidget(self.joint.home)
+        self.navigate('联合详情')
+
+    def open_experiments(self):
+        if self.experiments is None:
+            from dayline_research.research.experiments.ui import Window
+            project = self.technical.project
+            self.experiments = Window(project, project / 'var/research/model_experiments',
+                                      project / 'tools/model_experiments.py', embedded=True)
+            self.add_detail('模型实验', self.experiments)
+        self.navigate('模型实验')
 
     def activity_bar(self):
         self.activity = QFrame()
@@ -131,34 +260,30 @@ class Dashboard(QMainWindow):
         bar.addWidget(self.stop_button)
         return self.activity
 
-    def overview_card(self, name):
-        frame = QFrame()
-        frame.setObjectName('daylineCard')
-        box = QVBoxLayout(frame)
-        box.setContentsMargins(15, 11, 15, 12)
-        box.setSpacing(6)
-        box.addWidget(label(name, 'daylineCardTitle'))
-        value = label('正在读取', 'daylineCardValue')
-        detail = label('', 'daylineCardText', wrap=True)
-        box.addWidget(value)
-        box.addWidget(detail, 1)
-        self.cards[name] = value, detail
-        return frame
-
     def navigate(self, name):
-        if name in self.sections:
-            self.scroll.ensureWidgetVisible(self.sections[name], 0, 0)
-            self.scroll.verticalScrollBar().setValue(self.sections[name].y())
-        else:
-            self.scroll.verticalScrollBar().setValue(0)
+        self.stack.setCurrentWidget(self.sections.get(name, self.home))
+        if name in self.nav:
+            self.nav[name].setChecked(True)
+        elif name == '模型实验':
+            self.nav['训练'].setChecked(True)
+        self.scroll.verticalScrollBar().setValue(0)
+        if name in ('持仓', '训练'):
+            target = self.portfolio_frame if name == '持仓' else self.training_frame
+            self.scroll.verticalScrollBar().setValue(target.y())
+
+    def workbenches(self):
+        components = [('技术', self.technical), ('宏观', self.macro), ('联合', self.joint)]
+        if self.experiments is not None:
+            components.append(('训练', self.experiments))
+        return components
 
     def tasks(self):
         return [(prefix, *activity)
-                for prefix, view in (('技术', self.technical), ('宏观', self.macro), ('联合', self.joint))
+                for prefix, view in self.workbenches()
                 for activity in view.background_tasks()]
 
     def cancel_background(self):
-        for view in (self.technical, self.macro, self.joint):
+        for _, view in self.workbenches():
             view.cancel_background()
         self.refresh()
 
@@ -174,7 +299,7 @@ class Dashboard(QMainWindow):
         if self.closing:
             message = '正在收尾，任务结束后自动关闭。\n' + message
         if not message:
-            last = [view.last_task[:160] for view in (self.technical, self.macro, self.joint) if view.last_task]
+            last = [view.last_task[:160] for _, view in self.workbenches() if view.last_task]
             message = '任务中心 · 当前空闲' + ('\n' + '\n'.join(last) if last else '')
         self.activity_text.setText(message)
         self.stop_button.setVisible(any(task[-1] for task in active))
@@ -187,6 +312,10 @@ class Dashboard(QMainWindow):
             self.close()
             return
         self.refresh_cards()
+        now = time.monotonic()
+        if now - self.last_portfolio_refresh >= 3:
+            self.last_portfolio_refresh = now
+            self.portfolio.refresh()
 
     def refresh_cards(self):
         technical = self.technical
@@ -203,11 +332,9 @@ class Dashboard(QMainWindow):
             ('联合研究', f'{len(cards)} 只证券有研究卡', self.joint.batch_summary),
         )
         for name, value, detail in updates:
-            card_value, card_detail = self.cards[name]
-            if card_value.text() != value:
-                card_value.setText(value)
-            if card_detail.text() != detail:
-                card_detail.setText(detail)
+            text = f'{value}  ·  {detail}'
+            if self.cards[name].text() != text:
+                self.cards[name].setText(text)
 
     def closeEvent(self, event):
         active = self.tasks()

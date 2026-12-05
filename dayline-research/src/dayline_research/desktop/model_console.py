@@ -75,6 +75,10 @@ class ModelConsole(TaskPage):
             self.predictions.setRowCount(0);self.shown_model=active
 
     def open_experiments(self):
+        dashboard = getattr(self.host.window(), 'open_experiments', None)
+        if dashboard is not None:
+            dashboard()
+            return
         path=self.host.project/'tools/model_experiments.py'
         ok,_=QProcess.startDetached(sys.executable,['-X','utf8','-B',str(path),'gui'],str(self.host.project))
         if not ok: self.notice.setText('无法启动模型实验中心。')

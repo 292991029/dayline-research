@@ -8,7 +8,7 @@ import sys
 
 from .adapters import technical_rows
 from .evening_protocol import FIXED, model_contract
-from .store import CHINA, SECURITY, clock, digest, envelope, write_bundle
+from .store import CHINA, SECURITY, clock, digest, envelope, moment, write_bundle
 
 
 def technical_source():
@@ -96,6 +96,54 @@ def number(value, label, *, optional=False, integer=False):
     return format(parsed, 'f')
 
 
+def holding_amounts(row):
+    quantity = number(row['quantity'], '持仓数量', integer=True)
+    sellable = number(row.get('sellable_quantity'), '可卖数量', optional=True, integer=True)
+    if sellable is not None and sellable > quantity:
+        raise ValueError('可卖数量超过持仓')
+    return dict(quantity=quantity, sellable_quantity=sellable,
+                average_cost=number(row.get('average_cost'), '平均成本', optional=True))
+
+
+def holdings_at(store, as_of=None, *, cutoff=None):
+    selected = {}
+    for key, body, created in store.records('evening_holdings'):
+        day = body['position_as_of']
+        if (as_of and day > as_of) or (cutoff and moment(created) >= cutoff):
+            continue
+        account = body['account_alias']
+        previous = selected.get(account)
+        if not previous or day >= previous[1]['position_as_of']:
+            selected[account] = key, body
+    return selected
+
+
+def save_manual_holding(store, account, as_of, code, *, quantity, sellable_quantity='', average_cost=''):
+    account = account.strip()
+    if not account or len(account) > 80:
+        raise ValueError('请输入 1 至 80 字的账户名称')
+    if date.fromisoformat(as_of) > clock().astimezone(CHINA).date():
+        raise ValueError('持仓日期不能晚于今天')
+    if not SECURITY.fullmatch(code):
+        raise ValueError('请选择沪市或深市，并输入六位数字代码')
+    holding = {'security': code, **holding_amounts(dict(
+        quantity=quantity, sellable_quantity=sellable_quantity, average_cost=average_cost))}
+    previous_id, previous = holdings_at(store, as_of).get(account, (None, {}))
+    positions = {row['security']: row for row in previous.get('positions', [])}
+    if holding['quantity']:
+        positions[code] = holding
+    else:
+        positions.pop(code, None)
+    rows = sorted(positions.values(), key=lambda row: row['security'])
+    if previous.get('position_as_of') == as_of and rows == previous['positions']:
+        return previous_id
+    body = dict(account_alias=account, position_as_of=as_of, positions=rows,
+                scope_complete=False, currency='CNY', source='user_manual', previous_snapshot=previous_id)
+    key = digest(body)
+    store.put('evening_holdings', key, body)
+    return key
+
+
 def read_positions(path, *, executions=False):
     with Path(path).open(encoding='utf-8-sig', newline='') as source:
         reader = csv.DictReader(source)
@@ -114,8 +162,8 @@ def read_positions(path, *, executions=False):
             code = (row['security'] or '').strip()
             if not SECURITY.fullmatch(code):
                 raise ValueError(f'第{line}行证券标识错误')
-            quantity = number(row['quantity'], f'第{line}行数量', integer=True)
             if executions:
+                quantity = number(row['quantity'], f'第{line}行数量', integer=True)
                 day = date.fromisoformat(row['execution_date']).isoformat()
                 row_id = (row['row_id'] or '').strip()
                 if not row_id or row_id in keys or row['side'] not in ('buy', 'sell') or not quantity:
@@ -130,11 +178,10 @@ def read_positions(path, *, executions=False):
                 if code in keys:
                     raise ValueError(f'第{line}行持仓重复')
                 keys.add(code)
-                sellable = number(row.get('sellable_quantity'), '可卖数量', optional=True, integer=True)
-                if sellable is not None and sellable > quantity:
-                    raise ValueError(f'第{line}行可卖数量超过持仓')
-                item = dict(security=code, quantity=quantity, sellable_quantity=sellable,
-                            average_cost=number(row.get('average_cost'), '平均成本', optional=True))
+                try:
+                    item = dict(security=code, **holding_amounts(row))
+                except ValueError as exc:
+                    raise ValueError(f'第{line}行：{exc}') from exc
             rows.append(item)
     if not rows and executions:
         raise ValueError('没有成交记录')

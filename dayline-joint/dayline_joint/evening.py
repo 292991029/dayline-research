@@ -5,6 +5,7 @@ import hashlib
 
 from .evening_protocol import (ID, FIXED, NUMERIC_START, EVIDENCE_END, SAVE_END, boundary,
                                latest_calendar, schedule)
+from .evening_inputs import holdings_at
 from .research import event
 from .store import clock, digest, moment
 
@@ -134,9 +135,7 @@ def seal(store, protocol, session, now=clock):
     selected_key, groups, imported = numeric[-1] if numeric else (None, {}, None)
     coverage_id, manifest = coverage.get(selected_key, (None, None))
     references = []
-    holdings = [(ident, data) for ident, data, created in store.records('evening_holdings')
-                if moment(created) < cutoff and data['position_as_of'] <= session]
-    holdings_by_account = {data['account_alias']: (ident, data) for ident, data in holdings}
+    holdings_by_account = holdings_at(store, session, cutoff=cutoff)
     held = {row['security'] for _, data in holdings_by_account.values()
             for row in data['positions'] if row['quantity'] > 0}
     inputs, group_outputs = [], []

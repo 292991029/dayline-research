@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from dayline_joint import evening, evening_protocol as protocol
 from dayline_joint.evening_evaluation import evaluate
-from dayline_joint.evening_inputs import import_records
+from dayline_joint.evening_inputs import holdings_at, import_records, save_manual_holding
 from dayline_joint.evening_jobs import Busy, exclusive, missed_batches
 from dayline_joint.store import Store, digest, envelope, moment, write_bundle
 from test_joint import FixtureMarket, dates, material, model_row
@@ -35,6 +35,24 @@ class EveningTests(TestCase):
                                        model_ref=dict(weights_sha256='fixture', members=self.members)),
                          anchor=DAY, sha256='fixture-protocol')
         self.store.put('evening_protocol', protocol.ID, self.spec)
+
+    def test_manual_holdings_preserve_other_positions_and_effective_dates(self):
+        def save(day, code, quantity):
+            return save_manual_holding(self.store, '测试账户', day, code, quantity=quantity)
+
+        save('2026-11-12', 'sh.600000', '100')
+        save(DAY, 'sz.000001', '200')
+        full = save(DAY, 'sh.600000', '300')
+        self.assertEqual(save(DAY, 'sh.600000', '300'), full)
+        save('2026-11-12', 'sh.600000', '500')
+        latest, snapshot = holdings_at(self.store)['测试账户']
+        self.assertEqual(latest, full)
+        self.assertEqual([item['quantity'] for item in snapshot['positions']], [300, 200])
+        save(DAY, 'sh.600000', '0')
+        self.assertEqual([item['security'] for item in holdings_at(self.store)['测试账户'][1]['positions']], ['sz.000001'])
+        self.assertEqual(holdings_at(self.store, '2026-11-12')['测试账户'][1]['positions'][0]['quantity'], 500)
+        with self.assertRaisesRegex(ValueError, '可卖'):
+            save_manual_holding(self.store, '测试账户', DAY, 'sz.000001', quantity='200', sellable_quantity='201')
 
     def put_bundle(self, producer, identity, stamp, rows, receipt=RECEIVED):
         exported = write_bundle(self.root / 'exports', envelope(producer, identity, stamp, rows))

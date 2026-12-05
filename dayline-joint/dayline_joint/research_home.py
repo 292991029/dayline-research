@@ -6,6 +6,15 @@ from pathlib import Path
 TASK_LABELS = {}
 
 
+def training_items(project, store):
+    try:
+        records = read_index(project, store.root)
+    except (OSError, ValueError):
+        return []
+    return [(entry['status'], entry['question'], entry['next_step'], f'record:{index}' if source else None)
+            for index, (entry, source) in enumerate(records[:6])]
+
+
 def read_index(project, data):
     path = data / 'research-index.json'
     if not path.is_file():

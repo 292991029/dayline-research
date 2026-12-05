@@ -427,9 +427,9 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             system_theme() if self.theme_preference=='system' else self.theme_preference)
         colors=PALETTES[self.resolved_theme]
         if self.embedded:
-            colors=colors | {'background':'#f5f8f9','accent':'#146a60','accent_hover':'#10564f',
-                             'primary':'#146a60','primary_hover':'#10564f',
-                             'selected':'#edf7f4','selection':'#d8eee7'}
+            colors=colors | {'background':'#f5f5f0','accent':'#36563a','accent_hover':'#294330',
+                             'primary':'#36563a','primary_hover':'#294330',
+                             'selected':'#eef3e8','selection':'#dbe8d6'}
         palette=QPalette(self.palette())
         roles={'Window':'background','WindowText':'text','Base':'surface','AlternateBase':'raised',
                'Text':'text','Button':'raised','ButtonText':'text','Highlight':'selection',
@@ -713,7 +713,10 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         from dayline_research.desktop.store import atomic_text
         try:
             result=inspect_project(self.project,self.store.watches())
-            self.source_version_label.setText(result['message'])
+            message = result['message']
+            if self.embedded:
+                message = message.replace('启动时尝试官方单日增量','可点「检查及补日线」')
+            self.source_version_label.setText(message)
             self.source_version_label.setToolTip(json.dumps(result,ensure_ascii=False,indent=2))
             atomic_text(self.store.root/'source_version.json',json.dumps(result,ensure_ascii=False,indent=2))
             return result
