@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
 )
 from dayline_research.desktop.reviews import ReviewService
+from dayline_research.desktop.task_control import TaskCancelled
 from dayline_research.desktop.research_backup import (
     create_bundle,
     inspect_bundle,
@@ -70,6 +71,8 @@ class TaskPage(QWidget):
         def work(progress):
             try:
                 return {"ok": True, "value": fn(progress)}
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

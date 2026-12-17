@@ -73,17 +73,29 @@ class FrozenMarket:
             raise ValueError('不支持的数据快照版本')
         for r in self.sources.values():
             self.object(r)
+            if 'original_size' in r:
+                self.object(dict(sha256=r['original_sha256'], size=r['original_size']))
         sh, sz = (self.raw(code).index for code in INDICES)
-        if sh.empty or not sh.equals(sz):
-            raise NotReady('沪深交易日历缺失或不一致')
-        current = datetime.now(runtime.TZ)
-        limit = pd.Timestamp(current.date()) - pd.Timedelta(days=int(current.time() < time(15, 45)))
-        self.index = sh[sh <= limit]
         if 'calendar' in manifest:
             saved = pd.DatetimeIndex(pd.to_datetime(manifest['calendar']))
-            if not saved.equals(self.index[self.index <= saved[-1]]):
+            if (saved.empty or not saved.equals(sh[sh <= saved[-1]])
+                    or not saved.equals(sz[sz <= saved[-1]])):
                 raise ValueError('归档日历与源文件不一致')
             self.index = saved
+        elif 'expected_last_session' in manifest.get('market_bar_audit', {}):
+            audit = manifest['market_bar_audit']
+            if audit['status'] != 'no_unresolved_market_gaps':
+                raise NotReady('行情诊断快照不可构建训练市场')
+            expected = pd.Timestamp(audit['expected_last_session'])
+            self.index = sh[sh <= expected]
+            if not self.index.equals(sz[sz <= expected]):
+                raise NotReady('沪深交易日历与独立核验不一致')
+        else:
+            if sh.empty or not sh.equals(sz):
+                raise NotReady('沪深交易日历缺失或不一致')
+            current = datetime.now(runtime.TZ)
+            limit = pd.Timestamp(current.date()) - pd.Timedelta(days=int(current.time() < time(15, 45)))
+            self.index = sh[sh <= limit]
         if self.index.empty:
             raise NotReady('没有已完成行情')
         self.calendar = self.index.strftime('%Y-%m-%d').tolist()
@@ -109,6 +121,10 @@ class FrozenMarket:
             m, c = code.split('.')
             try:
                 raw = self.raw(code).loc[:self.index[-1]]
+                if 'expected_last_session' in self.manifest.get('market_bar_audit', {}):
+                    # A stray non-session close must not become the previous
+                    # close used by a following ex-date adjustment.
+                    raw = raw.loc[raw.index.isin(self.index) & ((raw.amount > 0) | (raw.volume > 0))]
                 acts = self.actions[(self.actions.market == (1 if m == 'sh' else 0)) &
                                     (self.actions.code == c)]
                 self.frames[code] = data.apply_actions(raw, acts, 'etf' if code == BENCH else 'stock') if len(raw) else raw

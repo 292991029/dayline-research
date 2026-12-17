@@ -13,24 +13,57 @@ def research_lock(project: Path, task: str):
     path = project / "var/locks/research-maintenance.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex
+    acquired = False
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise ValueError(
-            "研究或备份任务正在运行；若程序曾异常退出，请确认没有任务后清理 var/locks/research-maintenance.lock"
-        ) from None
-    try:
-        with os.fdopen(fd, "w", encoding="utf8") as stream:
-            json.dump(
-                {
-                    "token": token,
-                    "pid": os.getpid(),
-                    "task": task,
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                },
-                stream,
-            )
-        yield
+        with path.open("a+b") as stream:
+            stream.seek(0, 2)
+            if not stream.tell():
+                stream.write(b"\0")
+                stream.flush()
+            stream.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError:
+                    raise ValueError("研究或备份任务正在运行，请等待当前任务结束。") from None
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    raise ValueError("研究或备份任务正在运行，请等待当前任务结束。") from None
+            acquired = True
+            try:
+                payload = json.dumps(
+                    {
+                        "token": token,
+                        "pid": os.getpid(),
+                        "task": task,
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                    ensure_ascii=False,
+                ).encode("utf8")
+                stream.seek(1)
+                stream.truncate(1)
+                stream.write(payload)
+                stream.flush()
+                yield
+            finally:
+                stream.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
     finally:
-        if path.exists() and json.loads(path.read_text("utf8")).get("token") == token:
-            path.unlink()
+        if acquired:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass

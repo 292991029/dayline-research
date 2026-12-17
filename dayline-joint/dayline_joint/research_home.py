@@ -1,17 +1,48 @@
 """Display research entries supplied by the local operator."""
+from dataclasses import dataclass
 import html
 import json
 from pathlib import Path
+from . import research_week
 
 TASK_LABELS = {}
 
 
-def training_items(project, store):
+@dataclass(frozen=True)
+class Source:
+    path: Path
+
+    def available(self, project):
+        return (project / self.path).is_file()
+
+
+SOURCES = {'cash-study': Source(Path('文档/账户研究/研究结论.md'))}
+
+
+def h20_status(store):
+    decisions = store.records('evening_decision')
+    if not decisions:
+        return '暂无已登记的 H20 批次。'
+    return '最近登记 · ' + decisions[-1][1]['session']
+
+
+def training_items(project, store=None):
+    items = []
+    try:
+        receipt = research_week.verify(project)
+        if receipt:
+            items.append((receipt['week'], '研究周报', '本地核验记录', 'research-week'))
+    except (ValueError, OSError, KeyError, TypeError):
+        items.append(('待复核','研究周报','本地证据缺失或已变化',None))
+    if SOURCES['cash-study'].available(project):
+        items.append(('本地','账户研究','账户对照与复盘','cash-study'))
+    if store is None:
+        return items
     try:
         records = read_index(project, store.root)
     except (OSError, ValueError):
-        return []
-    return [(entry['status'], entry['question'], entry['next_step'], f'record:{index}' if source else None)
+        return items
+    return items + [(entry['status'], entry['question'], entry['next_step'], f'record:{index}' if source else None)
             for index, (entry, source) in enumerate(records[:6])]
 
 
@@ -61,6 +92,17 @@ def render(project, store):
 
 
 def open_link(window, key):
+    if key == 'research-week':
+        try:
+            receipt = research_week.verify(window.project)
+            if receipt:
+                window.open_local(Path(receipt['path']))
+        except (ValueError, OSError, KeyError, TypeError):
+            window.status.setText('周报证据待复核')
+        return
+    if key in SOURCES:
+        window.open_local(window.project / SOURCES[key].path)
+        return
     if not key.startswith('record:'):
         return
     try:

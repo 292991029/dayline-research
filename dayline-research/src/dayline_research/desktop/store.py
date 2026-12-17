@@ -21,9 +21,20 @@ def now_iso():
 
 def atomic_text(path: Path, value: str):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp=path.with_name(path.name+'.tmp')
-    tmp.write_text(value,'utf8')
-    os.replace(tmp,path)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf8') as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def report_predates_trade(report, trade_day):
@@ -88,13 +99,23 @@ class Store:
                 conn.execute('ALTER TABLE trade_audit ADD COLUMN undone INTEGER NOT NULL DEFAULT 0')
 
     @contextmanager
-    def connect(self):
-        conn=sqlite3.connect(self.path,timeout=15)
+    def connect(self, *, immediate=False):
+        conn=sqlite3.connect(self.path,timeout=15,isolation_level=None if immediate else '')
         conn.row_factory=sqlite3.Row
         conn.execute('PRAGMA foreign_keys=ON')
         try:
-            with conn:
-                yield conn
+            if immediate:
+                conn.execute('BEGIN IMMEDIATE')
+                try:
+                    yield conn
+                except BaseException:
+                    conn.execute('ROLLBACK')
+                    raise
+                else:
+                    conn.execute('COMMIT')
+            else:
+                with conn:
+                    yield conn
         finally:
             conn.close()
 
@@ -104,7 +125,7 @@ class Store:
         return json.loads(row[0]) if row else default
 
     def set_setting(self,key,value):
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             c.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,json.dumps(value,ensure_ascii=False)))
 
     def watches(self,archived=False):
@@ -112,16 +133,16 @@ class Store:
             return [dict(x) for x in c.execute('SELECT * FROM watch WHERE active=? ORDER BY added_at,id',(0 if archived else 1,))]
 
     def add(self,ident,code,name,kind):
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             c.execute('INSERT INTO watch(id,code,name,kind,added_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET active=1,name=excluded.name,kind=excluded.kind',
                       (ident,code,name,kind,now_iso()))
 
     def archive(self,ident):
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             c.execute('UPDATE watch SET active=0 WHERE id=?',(ident,))
 
     def status(self,ident,status,detail=''):
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             c.execute('UPDATE watch SET checked_at=?,status=?,detail=? WHERE id=?',(now_iso(),status,detail,ident))
 
     def add_research_note(self,ident,report_id,text):
@@ -132,7 +153,7 @@ class Store:
         note={'id':uuid.uuid4().hex,'created_at':now_iso(),'report_id':report_id,
               'data_date':report['data_date'],'text':text}
         key='research_notes:'+ident
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             row=c.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
             notes=json.loads(row[0]) if row else []
             notes.append(note)
@@ -165,7 +186,7 @@ class Store:
         return sha
 
     def save_report(self,ident,data_date,version,input_hash,replay,payload,markdown):
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             old=c.execute('SELECT id FROM reports WHERE instrument=? AND data_date=? AND version=? AND input_hash=?',
                           (ident,data_date,version,input_hash)).fetchone()
             if old: return old[0]
@@ -215,15 +236,17 @@ class Store:
                 if last['low']<=origin['levels']['stop']:events.append('stop')
                 if last['high']>=origin['levels']['target']:events.append('target')
                 if len(events)==2:events.append('both')
-            with self.connect() as c:
+            if not events:
+                continue
+            with self.connect(immediate=True) as c:
                 for event in events:
                     c.execute('INSERT OR IGNORE INTO plan_events VALUES (?,?,?)',(plan['id'],event,day))
 
     def save_trades(self,ident,rows,action):
         # Caller validates the entire resulting ledger. All edits/deletes are atomic.
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             before=[dict(x) for x in c.execute('SELECT * FROM trades WHERE instrument=?',(ident,))]
-            c.execute('INSERT INTO trade_audit(created_at,action,instrument,payload) VALUES (?,?,?,?)',
+            audit=c.execute('INSERT INTO trade_audit(created_at,action,instrument,payload) VALUES (?,?,?,?)',
                       (now_iso(),action,ident,json.dumps(before,ensure_ascii=False)))
             keep={r['id'] for r in rows if r.get('id')}
             for old in before:
@@ -238,12 +261,12 @@ class Store:
                     cur=c.execute('INSERT INTO trades(day,side,quantity,price,fees,note,updated_at,instrument,created_at) VALUES (?,?,?,?,?,?,?,?,?)',values+(ident,now_iso()))
                     new_ids.append(cur.lastrowid)
             after=[dict(x) for x in c.execute('SELECT * FROM trades WHERE instrument=? AND deleted=0 ORDER BY day,id',(ident,))]
-            audit_id=c.execute('SELECT max(id) FROM trade_audit').fetchone()[0]
+            audit_id=audit.lastrowid
             atomic_text(self.root/'trade_journal'/ident/f'{audit_id:08d}_{action}.json',json.dumps({'at':now_iso(),'action':action,'before':before,'after':after},ensure_ascii=False,indent=2))
             return new_ids
 
     def undo_trades(self,ident):
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             last=c.execute("SELECT * FROM trade_audit WHERE instrument=? AND action!='undo' AND undone=0 ORDER BY id DESC LIMIT 1",(ident,)).fetchone()
             if last is None:return False
             current=[dict(r) for r in c.execute('SELECT * FROM trades WHERE instrument=?',(ident,))]
@@ -258,7 +281,7 @@ class Store:
             return True
 
     def attach_plan(self,trade_id,ident):
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             trade=c.execute("SELECT day FROM trades WHERE id=? AND instrument=? AND side='buy' AND deleted=0",(trade_id,ident)).fetchone()
             if trade is None:raise ValueError('不存在可附带方案的买入记录')
             candidates=c.execute('SELECT * FROM reports WHERE instrument=? AND data_date<? AND replay=0 ORDER BY data_date DESC,id DESC',(ident,trade['day'])).fetchall()
@@ -279,7 +302,7 @@ class Store:
         """Append an immutable observation; identical event/input pairs are idempotent."""
         raw=json.dumps(payload,ensure_ascii=False,sort_keys=True,allow_nan=False)
         event_id=hashlib.sha256(json.dumps([ident,event_date,source_hash],ensure_ascii=False).encode()).hexdigest()
-        with self.connect() as c:
+        with self.connect(immediate=True) as c:
             # Also supports a store restored from a pre-v3 backup, without rewriting history.
             c.execute("""CREATE TABLE IF NOT EXISTS quality_events (
                 id TEXT PRIMARY KEY,instrument TEXT NOT NULL REFERENCES watch(id),event_date TEXT NOT NULL,

@@ -10,7 +10,8 @@ def main():
     sys.path.insert(0, str(joint))
     from dayline_joint.dashboard import run
 
-    return run(ROOT, joint / 'var/joint')
+    wait_lock_ms = 3000 if '--wait-lock' in sys.argv[1:] else 0
+    return run(ROOT, joint / 'var/joint', wait_lock_ms=wait_lock_ms)
 
 
 if __name__ == '__main__':

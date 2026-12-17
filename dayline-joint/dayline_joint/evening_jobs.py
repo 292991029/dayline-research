@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from uuid import uuid4
@@ -108,7 +109,7 @@ def run_daily(store, project, session=None, *, force_refresh=False):
                 return finish('partial', coverage=coverage, reason='尚无宏观数据库')
             try:
                 bundles = export_macro(macro_db, store.root / 'exports')
-            except ValueError as exc:
+            except (ValueError, sqlite3.Error) as exc:
                 return finish('partial', coverage=coverage, reason=str(exc))
             macro_count = 0
             for bundle in bundles:
@@ -119,7 +120,7 @@ def run_daily(store, project, session=None, *, force_refresh=False):
             return finish('prepared' if macro_count else 'partial', coverage=coverage,
                           macro_snapshots_processed=macro_count,
                           reason=None if macro_count else '尚无宏观端已保存的可用跟踪快照')
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
             return finish('failed', reason=str(exc))
 
 

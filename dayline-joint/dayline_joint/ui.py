@@ -412,18 +412,27 @@ class Window(QMainWindow):
             self.errors.append(message.splitlines()[-1] if message else f'{self.task[0]} 失败')
         elif (not self.cancelled and not self.closing and self.task[0] == 'import-holdings'
               and '--preview' in self.task):
-            result = json.loads(bytes(child.readAllStandardOutput()).decode('utf-8'))
-            sample = '\n'.join(f"{row['security']} · {row['quantity']}股" for row in result['rows'])
-            question = f"将导入 {result['count']} 条持仓记录。\n\n{sample}"
-            if QMessageBox.question(self, '确认持仓导入', question) == QMessageBox.StandardButton.Yes:
-                self.jobs.insert(0, self.task[:-1] + ['--commit', '--expected-id', result['id']])
+            try:
+                result = json.loads(bytes(child.readAllStandardOutput()).decode('utf-8'))
+                sample = '\n'.join(f"{row['security']} · {row['quantity']}股" for row in result['rows'])
+                question = f"将导入 {result['count']} 条持仓记录。\n\n{sample}"
+                expected_id = result['id']
+            except (ValueError, KeyError, TypeError):
+                self.errors.append('持仓预览输出格式异常')
+            else:
+                if QMessageBox.question(self, '确认持仓导入', question) == QMessageBox.StandardButton.Yes:
+                    self.jobs.insert(0, self.task[:-1] + ['--commit', '--expected-id', expected_id])
         elif not self.cancelled and self.task[0] in {'export-technical', 'export-macro'}:
-            result = json.loads(bytes(child.readAllStandardOutput()).decode('utf-8'))
-            bundles = result.get('bundles') or ([result['bundle']] if 'bundle' in result else [])
-            if bundles:
-                self.jobs.insert(0, ['import', *bundles])
-            elif result.get('status') == 'no_tracking_snapshots':
-                self.errors.append('宏观库暂无可导出的跟踪快照')
+            try:
+                result = json.loads(bytes(child.readAllStandardOutput()).decode('utf-8'))
+                bundles = result.get('bundles') or ([result['bundle']] if 'bundle' in result else [])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                self.errors.append(f'{self.task[0]} 输出格式异常')
+            else:
+                if bundles:
+                    self.jobs.insert(0, ['import', *bundles])
+                elif result.get('status') == 'no_tracking_snapshots':
+                    self.errors.append('宏观库暂无可导出的跟踪快照')
         child.deleteLater()
         self.next_job()
 
@@ -437,7 +446,9 @@ class Window(QMainWindow):
     def stop(self):
         if self.child and self.task[0] != 'run-daily':
             self.cancelled = True
-            self.child.kill()
+            proc = self.child
+            proc.terminate()
+            QTimer.singleShot(1500, lambda p=proc: p.kill() if p is self.child and p.state() != QProcess.ProcessState.NotRunning else None)
 
     def background_tasks(self):
         if self.child is None:
@@ -465,7 +476,23 @@ class Window(QMainWindow):
 
 
 def run(project, data, *, home=False):
+    if home:
+        from .dashboard import run as run_dashboard
+
+        return run_dashboard(project, data, initial_page='训练')
+    from PySide6.QtCore import QLockFile
+
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = Window(project, data, home=home)
-    window.show()
-    return app.exec()
+    lock_path = Path(data).resolve() / 'dashboard.lock'
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(lock_path))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        QMessageBox.information(None, '联合研究', '已有研究窗口使用同一数据目录。请先关闭旧窗口。')
+        return 1
+    try:
+        window = Window(project, data)
+        window.show()
+        return app.exec()
+    finally:
+        lock.unlock()

@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -166,7 +168,9 @@ class DeepSeek:
         credentials = self.settings.credentials()
         if purpose == 'chat':
             payload = dict(payload, model=credentials.model)
-        return self.http.request('https://api.deepseek.com' + endpoint,
+        base = self.settings.deepseek['base_url'].rstrip('/')
+        url = base + (endpoint[3:] if base.endswith('/v1') and endpoint.startswith('/v1/') else endpoint)
+        return self.http.request(url,
                                  scope=scope, purpose=purpose, provider='deepseek',
                                  payload=payload, key=credentials.api_key)
 
@@ -251,6 +255,7 @@ class Codex:
                    '--output-schema', str(schema), '-o', str(output), '--json', '-']
         start = time.monotonic()
         process = None
+        feeder = None
         status, usage = 'failed', {}
         try:
             self.check()
@@ -258,13 +263,27 @@ class Codex:
                 process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stream,
                                            stderr=subprocess.STDOUT,
                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-                process.stdin.write(prompt.encode('utf-8'))
-                process.stdin.close()
+                payload_bytes = prompt.encode('utf-8')
+
+                def feed_stdin():
+                    try:
+                        process.stdin.write(payload_bytes)
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        try:
+                            process.stdin.close()
+                        except (OSError, ValueError):
+                            pass
+
+                feeder = threading.Thread(target=feed_stdin, daemon=True)
+                feeder.start()
                 while process.poll() is None:
                     self.check()
                     if time.monotonic() - start > self.settings.codex['timeout_seconds']:
                         raise MacroError('Codex 研究超时，任务已保留，可稍后重试。')
                     time.sleep(.2)
+            feeder.join(timeout=1)
             for line in log.read_text('utf-8', errors='replace').splitlines():
                 try:
                     event = json.loads(line)
@@ -285,7 +304,13 @@ class Codex:
         finally:
             if process:
                 stop_process(process)
-            with self.store.connect() as c:
-                c.execute('UPDATE codex_runs SET status=?,elapsed=?,input_tokens=?,output_tokens=? WHERE id=?',
-                          (status, time.monotonic() - start, int(usage.get('input_tokens') or 0),
-                           int(usage.get('output_tokens') or 0), run_id))
+            if feeder:
+                feeder.join(timeout=1)
+            try:
+                with self.store.connect() as c:
+                    c.execute('UPDATE codex_runs SET status=?,elapsed=?,input_tokens=?,output_tokens=? WHERE id=?',
+                              (status, time.monotonic() - start, int(usage.get('input_tokens') or 0),
+                               int(usage.get('output_tokens') or 0), run_id))
+            except sqlite3.Error:
+                if status == 'success':
+                    raise

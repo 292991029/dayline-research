@@ -144,10 +144,14 @@ class EveningTests(TestCase):
         saved = import_records(self.store, path, 'fixture', DAY, commit=True)
         self.assertEqual(preview['id'], saved['id'])
         self.assertFalse(import_records(self.store, path, 'fixture', DAY, commit=True)['added'])
+        save_manual_holding(self.store, 'fixture', DAY, 'sh.600001', quantity='200', sellable_quantity='50')
+        reimport = import_records(self.store, path, 'fixture', DAY, commit=True)
+        self.assertTrue(reimport['added'])
+        self.assertEqual(holdings_at(self.store, DAY)['fixture'][1]['positions'][0]['quantity'], 100)
         path.write_text('security,quantity,sellable_quantity\nsh.600001,100,200\n', 'utf-8')
         with self.assertRaisesRegex(ValueError, '可卖数量'):
             import_records(self.store, path, 'fixture', DAY, commit=True)
-        self.assertEqual(1, len(self.store.records('evening_holdings')))
+        self.assertEqual(3, len(self.store.records('evening_holdings')))
 
     def test_same_machine_lock(self):
         with exclusive(self.root):

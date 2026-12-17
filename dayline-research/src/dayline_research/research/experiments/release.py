@@ -3,8 +3,8 @@ import shutil
 from uuid import uuid4
 
 from dayline_research.research.alpha import runtime
-from . import evaluate, forward, runner
-from .contracts import NotReady, atomic, checked, digest, inside, lock, now, read, sha, write
+from . import evaluate, forward, runner, training_pool
+from .contracts import NotReady, atomic, checked, digest, inside, lock, now, read, sha, sha_bytes, write
 from .registry import Registry
 
 
@@ -25,11 +25,20 @@ def prepare(project,reg,exp,entry):
             f=p/'models'/v
             if not (f/'manifest.json').is_file():
                 write(f/'model.json',r['model']); write(f/'groups.json',spec['reference']['groups'])
+                pool_meta = {}
+                if 'training_pool' in spec:
+                    raw = inside(p, training_pool.ARCHIVE).read_bytes()
+                    if sha_bytes(raw) != spec['training_pool']['source_sha256']:
+                        raise ValueError('候选训练名册与冻结协议不一致')
+                    atomic(f/training_pool.ARCHIVE, raw)
+                    pool_meta = dict(training_pool=r['training_pool'], training_pool_coverage=r['training_pool_coverage'],
+                                     training_panel_hash=r['training_panel_hash'], scoring_issuers=spec['scoring_issuers'],
+                                     unresolved_market_gaps=r['unresolved_market_gaps'])
                 write(f/'release.json',dict(schema_version=1,version=v,phase3_experiment=exp,chosen='H',
-                     final_label_end=r['last_label'],horizon=20,benchmark='sh.510300',universe_size=384,
+                     final_label_end=r['last_label'],horizon=20,benchmark='sh.510300',universe_size=len(spec['reference']['groups']),
                      feature_columns=spec['feature_order'],research_qualified=False,status='forward_observation',
                      protocol_hash=ph,training_cutoff=r['training_cutoff'],training_data_hash=r['training_data_hash'],
-                     trainer_hash=r['trainer_hash'],fit_count=1,environment=r['environment']))
+                     trainer_hash=r['trainer_hash'],fit_count=1,environment=r['environment'], **pool_meta))
                 report=p/'REPORT.md'
                 if report.exists(): atomic(f/'research_report.md',report.read_bytes())
                 else: atomic(f/'research_report.md',f'# H20 前向候选\n\n实验 {exp}，协议 `{ph}`。\n'.encode('utf8'))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -166,7 +167,14 @@ class FactReview(QDialog):
 
         options.currentIndexChanged.connect(show_reference)
         show_reference(options.currentIndex())
-        open_original.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(references[options.currentIndex()]['url'])))
+        def open_selected_reference():
+            index = options.currentIndex()
+            if 0 <= index < len(references):
+                url = references[index]['url']
+                if isinstance(url, str) and url.startswith(('http://', 'https://')):
+                    QDesktopServices.openUrl(QUrl(url))
+
+        open_original.clicked.connect(open_selected_reference)
 
         publisher = QCheckBox('我已核对实际发布主体和原始披露')
         definition = QCheckBox('我已核对适用对象、统计期、指标口径、数字及单位')
@@ -197,8 +205,13 @@ class Window(QMainWindow):
             import sys
             from PySide6.QtCore import QProcess
             script = self.settings.project.parent / 'dayline.py'
-            if script.is_file():
-                QProcess.startDetached(sys.executable, ['-B', str(script)])
+            if not script.is_file():
+                return
+            if self.worker and self.worker.isRunning():
+                QMessageBox.information(self, '宏观研究台', '请先等待当前后台任务结束，再切换到 Dayline 首页。')
+                return
+            if QProcess.startDetached(sys.executable, ['-B', str(script), '--wait-lock']):
+                self.close()
         if not embedded:
             self.menuBar().addAction('Dayline 首页', open_dayline)
         self.service = Service(settings, store)
@@ -327,12 +340,13 @@ class Window(QMainWindow):
         self.status.setWordWrap(True)
         self.status.setObjectName('status')
         layout.addWidget(self.status)
+        self._last_recover = 0.0
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.timeout.connect(self._poll_refresh)
         self.timer.start(1500)
         self.tabs.currentChanged.connect(self.refresh_worksheets)
         self.tabs.currentChanged.connect(self.refresh_tracking)
-        self.refresh()
+        self.refresh(recover=True)
 
     def add_table_tab(self, title, grid, detail, buttons, *, split_sizes=(350, 250)):
         page = QWidget()
@@ -408,8 +422,21 @@ class Window(QMainWindow):
         if ident and scope == self.scope and self.tabs.currentWidget() is self.tracking_panel:
             self.tracking_panel.select_run(ident)
 
-    def refresh(self):
-        self.store.recover()
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def _poll_refresh(self):
+        running = bool(self.worker and self.worker.isRunning())
+        if not self.isVisible() and not running:
+            return
+        self.refresh(recover=running)
+
+    def refresh(self, *, recover=False):
+        now = time.monotonic()
+        if recover or now - self._last_recover >= 30.0:
+            self.store.recover()
+            self._last_recover = now
         instruments = self.store.instruments()
         scopes = [('global', '全局环境')]
         industries = {}
@@ -428,7 +455,11 @@ class Window(QMainWindow):
             if scope == self.scope:
                 self.scopes.setCurrentItem(item)
         self.scopes.blockSignals(False)
-        related = self.store.scopes(self.scope)
+        try:
+            related = self.store.scopes(self.scope)
+        except MacroError:
+            self.scope = 'global'
+            related = self.store.scopes(self.scope)
         placeholders = ','.join('?' for _ in related)
         self.source_rows = self.store.rows(f'SELECT * FROM sources WHERE scope IN ({placeholders}) ORDER BY id', related)
         fill(self.sources, [(r['id'], [r['label'], '网页' if r['kind'] == 'direct' else 'DS搜索',
@@ -438,9 +469,12 @@ class Window(QMainWindow):
                                        display_time(r['published_at']), display_time(r['fetched_at']),
                                        '受保护' if r['protected'] else ('已核验' if r['verified_at'] else '待核验')]) for r in self.document_rows])
         self.fact_rows = self.store.facts(related)
-        fill(self.facts, [(r['id'], [json.loads(r['payload'])['title'], label(r['kind']), label(r['status']),
-                                  json.loads(r['payload'])['value'] + ' ' + json.loads(r['payload'])['unit'],
-                                  display_time(json.loads(r['payload'])['effective_at'])]) for r in self.fact_rows])
+        fact_items = []
+        for r in self.fact_rows:
+            p = json.loads(r['payload'])
+            fact_items.append((r['id'], [p['title'], label(r['kind']), label(r['status']),
+                                         p['value'] + ' ' + p['unit'], display_time(p['effective_at'])]))
+        fill(self.facts, fact_items)
         self.task_rows = self.store.rows('SELECT * FROM tasks ORDER BY created_at DESC,id DESC LIMIT 100')
         fill(self.tasks, [(r['id'], [r['id'][:8], label(r['kind']), r['scope'], label(r['state']), r['detail']]) for r in self.task_rows])
         self.report_rows = self.store.rows(f'SELECT * FROM reports WHERE scope IN ({placeholders}) ORDER BY created_at DESC', related)
@@ -1021,8 +1055,9 @@ QLabel#status { background: #e9f0eb; color: #355746; padding: 10px; border-radiu
 def configure_app(app, *, standalone=True):
     # Explicit registration also works in sandbox/offscreen sessions lacking font enumeration.
     # BEGIN PATH-REDACTED: WINDIR; see docs/PATH_REDACTION.md
-    for path in [Path('%WINDIR%/Fonts/msyh.ttc'), Path('%WINDIR%/Fonts/msyhbd.ttc')]:
+    fonts_dir = Path(os.environ.get('WINDIR', '%WINDIR%')) / 'Fonts'
     # END PATH-REDACTED: WINDIR
+    for path in [fonts_dir / 'msyh.ttc', fonts_dir / 'msyhbd.ttc']:
         if path.exists():
             QFontDatabase.addApplicationFont(str(path))
     app.setFont(QFont('Microsoft YaHei', 10))

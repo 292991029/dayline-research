@@ -46,7 +46,9 @@ def report(run, previous=None):
         lines += [f"  - 假设 {p['thesis']}", f"  - 意见 {p['opinion'] or '未填写'}", f"  - 保存理由 {p['reason']}"]
         for key, label in [('support', '支持证据'), ('counter', '反对证据')]:
             for fid in p[key]:
-                lines.append(f"  - {label} {facts[fid]['payload']['title']}（{fid}）")
+                fact = facts.get(fid)
+                title = fact['payload']['title'] if fact else '已移出当前范围的证据'
+                lines.append(f"  - {label} {title}（{fid}）")
     if not snapshot['hypotheses']:
         lines.append('尚未建立研究假设。')
     lines += ['', '## 相对上次检查的变化', '']

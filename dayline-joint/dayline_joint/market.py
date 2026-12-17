@@ -1,6 +1,7 @@
 """Adapter for local day bars and official Dayline adjustment helpers."""
 from pathlib import Path
-import sys
+
+from .adapters import source_imports
 
 
 class Market:
@@ -8,13 +9,10 @@ class Market:
         import pandas as pd
         self.pd = pd
         self.project = Path(project)
-        sys.path.insert(0, str(self.project / 'src'))
-        try:
+        with source_imports(self.project):
             from dayline_research.desktop.paths import market_paths
             from dayline_research.research import data
             from dayline_research.research.execution import fee, can_fill
-        finally:
-            sys.path.pop(0)
         self.data = data
         self.fee = fee
         self.can_fill = can_fill

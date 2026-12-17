@@ -11,11 +11,13 @@ python -m pip install "./dayline-research[desktop]" "./dayline-macro[desktop]"
 python dayline.py
 ```
 
-Windows 也可以双击 `start-dayline.cmd`。首页集中显示我的持仓、训练与复盘和研究概览。可以直接登记持仓，在同一个窗口进入模型实验或研究详情。顶部任务中心显示当前阶段、已用时间和可用的取消操作。
+Windows 也可以双击 `start-dayline.cmd`。2.0 首页显示行情日期、已登记持仓、基准走势和复核事项。组合观察提供预算、费用、成交偏差和信号跟踪。技术与宏观详情首次打开时加载。盘后测算不会发送委托，不代表实际成交。
 
 技术行情默认查找项目内的 `dayline-research/market-data/vipdoc`。可以在技术研究区配置通达信根目录并手动补日线。宏观区从自己的 `config/settings.toml` 读取行情目录，联网模型默认关闭。联合研究区可导入本地生成的技术与宏观快照。正式推断、历史复算及到期评价需要自行准备对应的行情、交易日历和模型产物。
 
-首页可读取联合台数据目录下自建的 `research-index.json`。文件是一个数组，每条包含 `question`、`status`、`next_step` 字符串，也可以包含 `source`，值为项目根目录内的相对文件路径。工作台生成的数据库与索引放在 `var/`。
+此仓库只发布源码。组合观察需要另备经核对的 3,000 股名册（路径、SHA-256 见 `dayline-joint/dayline_joint/observation.py` 的 ROSTER 与 ROSTER_SHA）、行情和 `dayline-research/var/research/references/gbbq_reader.py.reference`。缺输入会提示，历史对照表缺失时不显示原实验数值。新训练另需 `dayline-research/config/training_pool_768.csv`。持仓、模型权重、研究报告和个人配置不随仓库分发。
+
+联合台可读取数据目录下自建的 `research-index.json`。文件是一个数组，每条包含 `question`、`status`、`next_step` 字符串，也可以包含 `source`，值为项目根目录内的相对文件路径。工作台生成的数据库放在 `var/`。
 
 ## 测试
 

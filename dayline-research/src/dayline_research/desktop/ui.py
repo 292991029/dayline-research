@@ -165,8 +165,13 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             import sys
             from PySide6.QtCore import QProcess
             script = self.project.parent / 'dayline.py'
-            if script.is_file():
-                QProcess.startDetached(sys.executable, ['-B', str(script)])
+            if not script.is_file():
+                return
+            if self.background_tasks():
+                QMessageBox.information(self, '日线研究台', '请先等待当前后台任务结束，再切换到 Dayline 首页。')
+                return
+            if QProcess.startDetached(sys.executable, ['-B', str(script), '--wait-lock']):
+                self.close()
         if not embedded:self.menuBar().addAction('Dayline 首页', open_dayline)
         self.store=Store(data_root or self.project/'var/desktop')
         self.cache={}
@@ -349,7 +354,7 @@ class MainWindow(ResearchWorkspace,QMainWindow):
         self.level_label.setObjectName('card')
         self.level_label.setWordWrap(True)
         a.addWidget(self.level_label)
-        self.holding_label=QLabel('暂无持仓记录；可在“持仓记账”录入成本、日期和数量。')
+        self.holding_label=QLabel('持仓以统一工作台「我的持仓」为准（本页不重复记账）。' if self.embedded else '暂无持仓记录；可在“持仓记账”录入成本、日期和数量。')
         self.holding_label.setObjectName('card')
         self.holding_label.setWordWrap(True)
         a.addWidget(self.holding_label)
@@ -390,7 +395,8 @@ class MainWindow(ResearchWorkspace,QMainWindow):
             checks.addWidget(b)
         checks.addStretch()
         ll.addLayout(checks)
-        self.tabs.addTab(ledger,'持仓记账')
+        if not self.embedded:
+            self.tabs.addTab(ledger,'持仓记账')
         self.review_browser=QTextBrowser()
         self.tabs.addTab(self.review_browser,'历史与复盘')
         self.splitter.addWidget(main)

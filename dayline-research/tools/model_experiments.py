@@ -9,6 +9,8 @@ PROJECT=Path(__file__).resolve().parents[1]
 
 
 def parser():
+    from dayline_research.research.experiments.registry import TRAINING_TEMPLATE
+
     p=argparse.ArgumentParser(description='Dayline H20 模型实验中心')
     p.add_argument('--root', type=Path, default=PROJECT/'var/research/model_experiments')
     sub=p.add_subparsers(dest='command',required=True)
@@ -17,7 +19,7 @@ def parser():
     sub.add_parser('register-data-research', help='Register separate Phase 4 research drafts')
     sub.add_parser('gui')
     create=sub.add_parser('create')
-    create.add_argument('--template',choices=['h20_fixed_refit_v1'],default='h20_fixed_refit_v1')
+    create.add_argument('--template',choices=[TRAINING_TEMPLATE],default=TRAINING_TEMPLATE)
     create.add_argument('--id',required=True)
     create.add_argument('--parent')
     for name in ('snapshot','freeze','run','resume','cancel','status','evaluate','report','prepare-candidate',
@@ -39,8 +41,9 @@ def parser():
 
 
 def dispatch(a, reg):
-    from dayline_research.research.experiments import runner
-    from dayline_research.research.experiments.contracts import read
+    from dayline_research.research.experiments import runner, training_pool
+    from dayline_research.research.experiments.contracts import NotReady, sha_bytes
+    from dayline_research.research.experiments.registry import TRAINING_TEMPLATE
     cmd=a.command
     if cmd=='preflight':
         from dayline_research.desktop.paths import diagnostics
@@ -53,12 +56,24 @@ def dispatch(a, reg):
         b=load_release(PROJECT)
         _,dirs=market_paths(PROJECT)
         indices=[read_day(dirs[m]/f'{m}{c}.day',d) for m,c,d in [('sh','000001',100),('sz','399001',100),('sh','510300',1000)]]
-        return report | dict(model=b['version'],groups=len(b['groups']),environment=environment(),budget=BUDGET,
+        pool = dict(template=TRAINING_TEMPLATE, configured_path=training_pool.CONFIG, requested_issuers=training_pool.SIZE)
+        market_codes = {g['id'] for g in b['groups']}
+        try:
+            raw = training_pool.read_config(PROJECT)
+            training_codes = {g['id'] for g in training_pool.parse_roster(raw)}
+            market_codes.update(training_codes)
+            pool.update(source_sha256=sha_bytes(raw), input_files_present=sum(
+                (dirs[m]/f'{m}{c}.day').is_file() for m,c in (code.split('.') for code in training_codes)))
+        except (NotReady, ValueError) as exc:
+            pool['error'] = str(exc)
+        return report | dict(model=b['version'],groups=len(b['groups']),scoring_issuers=len(b['groups']),
+               training_pool=pool,environment=environment(),budget=BUDGET,
                latest_sessions=[f.index[-1].date().isoformat() for f in indices],
                same_market_calendar=indices[0].index.equals(indices[1].index),
                approximate_input_bytes=sum((dirs[m]/f'{m}{c}.day').stat().st_size for m,c in
-                   (r['id'].split('.') for r in b['groups']) if (dirs[m]/f'{m}{c}.day').is_file()),
-               approximate_panel_rows=len(indices[0])*len(b['groups']))
+                   (code.split('.') for code in market_codes) if (dirs[m]/f'{m}{c}.day').is_file()),
+               approximate_panel_rows=len(indices[0])*len(b['groups']),
+               approximate_training_panel_rows=len(indices[0])*training_pool.SIZE if 'error' not in pool else None)
     if cmd=='list': return reg.listing()
     if cmd=='register-data-research':
         from dayline_research.research.phase4_protocols import register
@@ -66,7 +81,10 @@ def dispatch(a, reg):
     if cmd=='gui':
         from dayline_research.research.experiments.ui import launch
         return launch(PROJECT,reg.root,Path(__file__))
-    if cmd=='create': return reg.create(a.id,a.parent)
+    if cmd=='create':
+        pool = training_pool.read_config(PROJECT)
+        return reg.create(a.id,a.parent,pool_source=pool) | dict(
+            template=TRAINING_TEMPLATE, training_pool_sha256=sha_bytes(pool), training_pool_issuers=training_pool.SIZE)
     if cmd in ('backup','restore'):
         from dayline_research.research.experiments.backup import backup, restore
         return backup(reg,a.target) if cmd=='backup' else restore(a.source,reg.root)
@@ -74,8 +92,12 @@ def dispatch(a, reg):
     if cmd=='snapshot': return runner.snapshot_experiment(PROJECT,reg,exp)
     if cmd=='freeze':
         spec=runner.freeze_experiment(PROJECT,reg,exp)
-        return {'experiment':exp,'protocol_hash':reg.experiment(exp)['protocol_hash'],
-                'final_cutoff':spec['final_cutoff'],'folds':spec['folds'],'budget':spec['budget']}
+        result = {'experiment':exp,'protocol_hash':reg.experiment(exp)['protocol_hash'],
+                  'template':spec['template'],'final_cutoff':spec['final_cutoff'],'folds':spec['folds'],'budget':spec['budget']}
+        if 'training_pool' in spec:
+            result.update(training_pool=spec['training_pool'], scoring_issuers=spec['scoring_issuers'],
+                          market_bar_audit=spec['market_bar_audit'])
+        return result
     if cmd in ('run','resume'): return runner.run(PROJECT,reg,exp,Path(__file__),cmd)
     if cmd=='cancel': return runner.cancel_run(reg,exp)
     if cmd=='_worker':
@@ -109,11 +131,11 @@ def dispatch(a, reg):
 
 
 def main():
+    sys.path.insert(0,str(PROJECT/'src'))
     args=parser().parse_args()
     # Set before importing NumPy or the training worker.
     for k in ('OPENBLAS','OMP','MKL','NUMEXPR','VECLIB_MAXIMUM','BLIS'):
         os.environ[k+'_NUM_THREADS']='2'
-    sys.path.insert(0,str(PROJECT/'src'))
     from dayline_research.research.experiments.registry import Registry
     from dayline_research.research.experiments.contracts import Busy, NotReady, encode
     try:

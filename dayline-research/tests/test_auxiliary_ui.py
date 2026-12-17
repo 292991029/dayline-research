@@ -7,7 +7,10 @@ from PySide6.QtWidgets import QApplication
 from dayline_research.desktop.auxiliary_view import AuxiliaryView
 from dayline_research.desktop.themes import DARK, LIGHT
 from dayline_research.research.technical_auxiliary import build_auxiliary
-from test_technical_auxiliary import bars, actions, capital, PRIMARY
+try:
+    from tests.test_technical_auxiliary import bars, actions, capital, PRIMARY
+except ImportError:
+    from test_technical_auxiliary import bars, actions, capital, PRIMARY
 
 
 class AuxiliaryViewTests(unittest.TestCase):

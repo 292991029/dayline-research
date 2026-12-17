@@ -63,36 +63,80 @@ def quarantined_entries(store, ident):
     if not re.fullmatch(r'[a-f0-9]{32}', ident):
         raise MacroError('任务编号无效。')
     task = store.task(ident)
-    if task['kind'] != 'extract':
-        raise MacroError('请选择一条 DS 整理任务。')
+    if task['kind'] not in {'extract', 'source-update', 'collect'}:
+        raise MacroError('请选择一条 DS 整理或资料更新任务。')
     packets = json.loads(task['payload']).get('packets', [])
     directory = (store.root / 'quarantine' / ident).resolve()
     if not directory.is_relative_to(store.root):
         raise MacroError('任务输出目录无效。')
     entries, errors = [], []
-    for packet in packets:
-        path = directory / (digest(packet['scope'])[:12] + '.json')
-        if not path.is_file() or not path.resolve().is_relative_to(directory):
-            continue
-        try:
-            item = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError) as exc:
-            raise MacroError('无法读取这次整理保留的输出。') from exc
-        if not isinstance(item, dict) or (item.get('snapshot_id'), item.get('scope')) != (packet['snapshot_id'], packet['scope']):
-            continue
-        error = _field(item.get('validation_error'))
-        if error:
-            errors.append(error)
-        output = item.get('model_output')
-        facts = output.get('facts') if isinstance(output, dict) else None
-        if not isinstance(facts, list):
-            continue
-        documents = {d['id']: d for d in packet['documents']}
-        fingerprint = digest(output)
-        for index, fact in enumerate(facts[:50]):
-            if isinstance(fact, dict):
-                key = 'quarantine:' + digest([ident, packet['scope'], fingerprint, index])
-                entries.append(_entry(key, fact, documents, rejected=True))
+    if packets:
+        for packet in packets:
+            candidates = []
+            if directory.is_dir():
+                prefix = packet['snapshot_id'][:16] + '-*.json'
+                candidates.extend(sorted(directory.glob(prefix)))
+                legacy = directory / (digest(packet['scope'])[:12] + '.json')
+                if legacy.is_file() and legacy not in candidates:
+                    candidates.append(legacy)
+            documents = {d['id']: d for d in packet['documents']}
+            for path in candidates:
+                if not path.is_file() or not path.resolve().is_relative_to(directory):
+                    continue
+                try:
+                    item = json.loads(path.read_text(encoding='utf-8'))
+                except (OSError, ValueError) as exc:
+                    raise MacroError('无法读取这次整理保留的输出。') from exc
+                if not isinstance(item, dict) or (item.get('snapshot_id'), item.get('scope')) != (packet['snapshot_id'], packet['scope']):
+                    continue
+                error = _field(item.get('validation_error'))
+                if error:
+                    errors.append(error)
+                output = item.get('model_output')
+                facts = output.get('facts') if isinstance(output, dict) else None
+                if not isinstance(facts, list):
+                    continue
+                fingerprint = digest(output)
+                for index, fact in enumerate(facts[:50]):
+                    if isinstance(fact, dict):
+                        key = 'quarantine:' + digest([ident, packet['scope'], fingerprint, index])
+                        entries.append(_entry(key, fact, documents, rejected=True))
+    elif directory.is_dir():
+        documents = {}
+        with store.connect() as conn:
+            for path in sorted(directory.glob('*.json')):
+                if not path.is_file() or not path.resolve().is_relative_to(directory):
+                    continue
+                try:
+                    item = json.loads(path.read_text(encoding='utf-8'))
+                except (OSError, ValueError) as exc:
+                    raise MacroError('无法读取这次整理保留的输出。') from exc
+                if not isinstance(item, dict):
+                    continue
+                error = _field(item.get('validation_error'))
+                if error:
+                    errors.append(error)
+                output = item.get('model_output')
+                facts = output.get('facts') if isinstance(output, dict) else None
+                if not isinstance(facts, list):
+                    continue
+                scope = _field(item.get('scope'), task['scope'])
+                fingerprint = digest(output)
+                for index, fact in enumerate(facts[:50]):
+                    if not isinstance(fact, dict):
+                        continue
+                    citations = fact.get('citations')
+                    for citation in citations if isinstance(citations, list) else []:
+                        if not isinstance(citation, dict) or not isinstance(citation.get('source_id'), str):
+                            continue
+                        doc_id = citation['source_id']
+                        if doc_id not in documents:
+                            found = conn.execute(
+                                'SELECT id,title,url,body,published_at FROM documents WHERE id=?', (doc_id,)
+                            ).fetchone()
+                            documents[doc_id] = dict(found) if found else None
+                    key = 'quarantine:' + digest([ident, scope, fingerprint, index])
+                    entries.append(_entry(key, fact, documents, rejected=True))
     return entries, list(dict.fromkeys(errors))
 
 

@@ -83,7 +83,7 @@ class Window(QMainWindow):
     def show_status(self):
         exp=self.current()
         if not exp:
-            for v in self.views.values(): v.setPlainText('暂无实验。可先预检，再新建 H20 固定配方实验。')
+            for v in self.views.values(): v.setPlainText('暂无实验。可先预检，再新建 H20 固定配方实验，默认使用 768 股训练名册。')
             return
         p=self.reg.folder(exp)
         row=self.reg.experiment(exp); attempts=self.reg.attempts(exp)
@@ -95,13 +95,30 @@ class Window(QMainWindow):
         if proto.is_file():
             s=read(proto)
             detail=[s['hypothesis'],f"冻结时间：{s['frozen_at']} · 行情截至：{s['final_cutoff']}",
-                    f"对照版本：{s['reference']['version']} · 证券：{len(s['reference']['groups'])} 只",
+                    f"对照版本：{s['reference']['version']} · 参与评分：{len(s['reference']['groups'])} 只",
                     f"冻结协议：{proto}",'']
+            if 'training_pool' in s:
+                pool = s['training_pool']
+                detail += [f"训练名册：{pool['requested_issuers']} 只 · SHA-256 {pool['source_sha256']}", '']
+                gaps = [row for row in s['market_bar_audit']['training'] if row['status'] == 'unresolved']
+                if gaps:
+                    detail += ['成批行情缺档待核实 · ' + '、'.join(f"{r['session']} {r['market']}" for r in gaps), '']
             for f in s['folds']:
                 detail.append(f"{f['first']} 至 {f['last']}：旧截止 {f['anchor_cutoff']}，更新截止 {f['refresh_cutoff']}，计划评价 {len(f['eligible_sessions'])} 日")
+                if 'training_pool' in s:
+                    anchor = f['H_anchor']['training_pool_coverage']['effective_issuers']
+                    refresh = f['H_refresh']['training_pool_coverage']['effective_issuers']
+                    detail.append(f'  实际可拟合证券 · 旧截止 {anchor} 只 · 更新截止 {refresh} 只')
             self.views['协议与数据'].setPlainText('\n'.join(detail))
         else:
-            self.views['协议与数据'].setPlainText('草案。请保存行情快照，再冻结数据、对照和评价规则。')
+            audit = json.loads(row['snapshot']).get('market_bar_audit', {}) if row['snapshot'] else {}
+            if audit.get('status') == 'incomplete':
+                gaps = sorted({(r['session'], r['market']) for r in audit['training'] + audit['scoring']
+                               if r['status'] == 'unresolved'})
+                self.views['协议与数据'].setPlainText('成批行情缺档 · 补齐缓存后重新保存快照。\n' +
+                                                  '\n'.join(f'{day} {market}' for day, market in gaps))
+            else:
+                self.views['协议与数据'].setPlainText('草案。请保存行情快照，再冻结数据、对照和评价规则。')
         report=p/'REPORT.md'; ep=p/'evaluation_pointer.json'
         if report.exists(): hist=report.read_text('utf8')
         elif ep.exists():
@@ -126,7 +143,7 @@ class Window(QMainWindow):
 
     def create(self):
         suggested='h20_refit_'+datetime.now(TZ).strftime('%Y%m%d_%H%M%S')
-        exp,ok=QInputDialog.getText(self,'新建实验','实验编号',text=suggested)
+        exp,ok=QInputDialog.getText(self,'新建 H20 实验（768 股训练名册）','实验编号',text=suggested)
         if ok: self.start('create','--id',exp.strip())
 
     def experiment_command(self,name):
@@ -202,7 +219,10 @@ class Window(QMainWindow):
             if self.command=='create':
                 self.ids.setCurrentIndex(max(0,self.ids.findData(result['id'])))
             if self.command=='preflight': self.views['实验概览'].setPlainText(self.pretty(result))
-            self.notice.setText('操作完成。'+(' 历史门槛未通过。' if result.get('gate',{}).get('status')=='failed' else ''))
+            if result.get('market_bar_audit', {}).get('status') == 'incomplete':
+                self.notice.setText('行情快照不完整。补齐缓存后重新保存快照。')
+            else:
+                self.notice.setText('操作完成。'+(' 历史门槛未通过。' if result.get('gate',{}).get('status')=='failed' else ''))
         self.last_task=f'模型实验 · {self.notice.text()}'
 
     def stop(self):

@@ -1,5 +1,6 @@
 """Paired ranking statistics and the common Dayline account engine."""
 import importlib.util
+import json
 import math
 from pathlib import Path
 import time
@@ -291,7 +292,16 @@ def report(reg,exp):
         for a in r['accounts']:
             v=a['metrics']; lines.append(f"| {a['fold']} | {a['group']} | {a['role']} | {a['stress']} | {a['status']} | {fmt(v.get('net_return'))} | {fmt(v.get('max_drawdown'))} | {a['trades']} | {v.get('delayed_exit_attempts','—')} |")
         lines+=['','## 拟合账本','',f'已登记 {len(attempts)} 次，预算 {spec["budget"]["attempts"]} 次。','']
-        lines += [f"- {a['slot']} `{a['id']}`：{a['status']}，{a['seconds']:.2f} 秒。{a['error'] or ''}" for a in attempts]
+        if 'training_pool' in spec:
+            pool = spec['training_pool']
+            lines += [f"训练名册共 {pool['requested_issuers']} 只股票，评分范围为 {spec['scoring_issuers']} 只股票。训练名册 SHA-256 为 `{pool['source_sha256']}`。", '']
+            gaps = [row for row in spec['market_bar_audit']['training'] if row['status'] == 'unresolved']
+            if gaps:
+                lines += ['训练行情仍有成批缺档疑点。资料见冻结协议的 `market_bar_audit`。', '']
+        for attempt in attempts:
+            coverage = json.loads(attempt['payload']).get('training_pool_coverage')
+            note = f" 输入 {coverage['requested_issuers']} 只，实际参与 {coverage['effective_issuers']} 只。" if coverage else ''
+            lines.append(f"- {attempt['slot']} `{attempt['id']}`：{attempt['status']}，{attempt['seconds']:.2f} 秒。{note}{attempt['error'] or ''}")
         lines += ['', '## 证据边界','']+[f'- {x}。' for x in r['limits']]
         lines += ['', '收益标签、模拟账户与真实成交分别记录。前向观察由真实提交和成熟日期积累。',
                   '若历史条件未通过，保留当前正式模型，不构建最终候选。','']

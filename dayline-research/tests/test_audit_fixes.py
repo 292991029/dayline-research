@@ -12,7 +12,10 @@ from dayline_research.desktop.store import Store
 from dayline_research.research.learning import model_validation, promotion_check
 from dayline_research.research.model import features
 from dayline_research.research.data import apply_actions
-from test_technical_auxiliary import bars, actions
+try:
+    from tests.test_technical_auxiliary import bars, actions
+except ImportError:
+    from test_technical_auxiliary import bars, actions
 
 
 class AuditFixTests(unittest.TestCase):

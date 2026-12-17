@@ -5,9 +5,10 @@ import json
 import sqlite3
 from uuid import uuid4
 
-from .contracts import Busy, NotReady, checked, digest, identifier, inside, lock, now, read, sha, write
+from .contracts import Busy, NotReady, atomic, checked, digest, identifier, inside, lock, now, read, sha, sha_bytes, write
 
 TEMPLATE = 'h20_fixed_refit_v1'
+TRAINING_TEMPLATE = 'h20_fixed_refit_768_v2'
 BUDGET = dict(attempts=12, retries=3, single_seconds=1200, total_seconds=14400, threads=2,
               paid_calls=0, scheduled_tasks=0, historical_accounts=72, forward_accounts=18)
 GATES = dict(folds=3, train_days=252, days=80, coverage=.8, min_group=50, delta_ic=.002,
@@ -19,27 +20,35 @@ class Registry:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.path = self.root/'experiments.sqlite3'
+        self._initialized = False
+
+    def _init_schema(self, c):
+        c.execute('PRAGMA journal_mode=WAL')
+        c.executescript('''
+            CREATE TABLE IF NOT EXISTS experiments (
+                id TEXT PRIMARY KEY, state TEXT NOT NULL, created TEXT NOT NULL,
+                protocol_hash TEXT, snapshot TEXT, parent_id TEXT);
+            CREATE TABLE IF NOT EXISTS attempts (
+                id TEXT PRIMARY KEY, experiment TEXT NOT NULL, slot TEXT NOT NULL,
+                reserved TEXT NOT NULL, started TEXT, finished TEXT, status TEXT NOT NULL,
+                seconds REAL NOT NULL DEFAULT 0, payload TEXT NOT NULL, result_hash TEXT, error TEXT);
+            CREATE TABLE IF NOT EXISTS events (
+                seq INTEGER PRIMARY KEY, experiment TEXT, kind TEXT, at TEXT, payload TEXT);
+            CREATE TABLE IF NOT EXISTS usage (
+                id TEXT PRIMARY KEY, experiment TEXT, started TEXT, finished TEXT, seconds REAL NOT NULL);
+            ''')
+        self._initialized = True
 
     @contextmanager
     def db(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        c = sqlite3.connect(self.path, timeout=10)
+        need_init = not self._initialized or not self.path.exists()
+        c = sqlite3.connect(self.path, timeout=15)
         c.row_factory = sqlite3.Row
         try:
-            c.execute('PRAGMA journal_mode=WAL')
-            c.executescript('''
-                CREATE TABLE IF NOT EXISTS experiments (
-                    id TEXT PRIMARY KEY, state TEXT NOT NULL, created TEXT NOT NULL,
-                    protocol_hash TEXT, snapshot TEXT, parent_id TEXT);
-                CREATE TABLE IF NOT EXISTS attempts (
-                    id TEXT PRIMARY KEY, experiment TEXT NOT NULL, slot TEXT NOT NULL,
-                    reserved TEXT NOT NULL, started TEXT, finished TEXT, status TEXT NOT NULL,
-                    seconds REAL NOT NULL DEFAULT 0, payload TEXT NOT NULL, result_hash TEXT, error TEXT);
-                CREATE TABLE IF NOT EXISTS events (
-                    seq INTEGER PRIMARY KEY, experiment TEXT, kind TEXT, at TEXT, payload TEXT);
-                CREATE TABLE IF NOT EXISTS usage (
-                    id TEXT PRIMARY KEY, experiment TEXT, started TEXT, finished TEXT, seconds REAL NOT NULL);
-                ''')
+            c.execute('PRAGMA foreign_keys=ON')
+            if need_init:
+                self._init_schema(c)
             with c:
                 yield c
         finally:
@@ -56,8 +65,17 @@ class Registry:
             raise ValueError('找不到该实验')
         return dict(row)
 
-    def create(self, exp, parent=None):
+    def create(self, exp, parent=None, *, pool_source=None, template=TRAINING_TEMPLATE):
         p = self.folder(exp)
+        created = dict(template=template, parent=parent)
+        if template == TRAINING_TEMPLATE:
+            if pool_source is None:
+                raise NotReady('新建训练实验需要已核验的 768 股名册')
+            from .training_pool import ARCHIVE, parse_roster
+            parse_roster(pool_source)
+            created['training_pool_sha256'] = sha_bytes(pool_source)
+        elif template != TEMPLATE or pool_source is not None:
+            raise ValueError('实验模板与训练名册不一致')
         if parent:
             self.experiment(parent)
         with lock(self.root/'catalog.lock'), self.db() as c:
@@ -65,9 +83,18 @@ class Registry:
             if c.execute('SELECT 1 FROM experiments WHERE id=?',(exp,)).fetchone() or p.exists():
                 raise ValueError('实验编号已使用')
             p.mkdir(parents=True)
+            if pool_source is not None:
+                atomic(p/ARCHIVE, pool_source)
             c.execute('INSERT INTO experiments(id,state,created,parent_id) VALUES(?,?,?,?)',(exp,'draft',now(),parent))
-            self.event(c,exp,'created',dict(template=TEMPLATE,parent=parent))
+            self.event(c,exp,'created',created)
         return self.experiment(exp)
+
+    def creation(self, exp):
+        with self.db() as c:
+            row = c.execute("SELECT payload FROM events WHERE experiment=? AND kind='created' ORDER BY seq LIMIT 1", (exp,)).fetchone()
+        if row is None:
+            raise ValueError('缺少实验创建记录')
+        return json.loads(row['payload'])
 
     @staticmethod
     def event(c, exp, kind, payload):
@@ -114,7 +141,7 @@ class Registry:
         p = self.folder(exp)
         checked(p, {'protocol.json':row['protocol_hash']})
         spec = read(p/'protocol.json')
-        if spec.get('schema_version')!=1 or spec['experiment_id']!=exp or spec['template']!=TEMPLATE:
+        if spec.get('schema_version')!=1 or spec['experiment_id']!=exp or spec['template'] not in (TEMPLATE, TRAINING_TEMPLATE):
             raise ValueError('实验协议契约无效')
         return spec
 

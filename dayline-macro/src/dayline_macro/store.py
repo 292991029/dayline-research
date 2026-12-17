@@ -453,25 +453,30 @@ class Store:
             c.execute('INSERT OR IGNORE INTO reports VALUES (?,?,?,?,?)',
                       (task_id, scope, encoded(result), encoded(packet), utcnow()))
 
-    def cleanup_preview(self, days):
+    def cleanup_preview(self, days, _conn=None):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec='seconds')
-        candidates = self.rows('''SELECT * FROM documents WHERE body IS NOT NULL AND verified_at IS NOT NULL
-                                 AND protected=0 AND fetched_at<?
-                                 AND NOT EXISTS (SELECT 1 FROM tracking_evidence e WHERE e.document_id=documents.id)''', (cutoff,))
+        query = (lambda sql, params=(): [dict(r) for r in _conn.execute(sql, params).fetchall()]) if _conn else self.rows
+        candidates = query('''SELECT * FROM documents WHERE body IS NOT NULL AND verified_at IS NOT NULL
+                              AND protected=0 AND fetched_at<?
+                              AND NOT EXISTS (SELECT 1 FROM tracking_evidence e WHERE e.document_id=documents.id)''', (cutoff,))
         protected = set()
         # Pending facts, active events, and pending/running tasks retain original evidence.
-        for row in self.facts():
+        for row in query('SELECT kind,status,payload FROM facts'):
             if row['status'] == 'pending' or (row['kind'] == 'event' and row['status'] == 'confirmed'):
                 protected.update(x['source_id'] for x in json.loads(row['payload'])['citations'])
-        for row in self.rows("SELECT payload FROM tasks WHERE state IN ('pending','running','cancel_requested','failed')"):
-            protected.update(d['id'] for d in json.loads(row['payload']).get('documents', []))
+        for row in query("SELECT payload FROM tasks WHERE state IN ('pending','running','cancel_requested','failed')"):
+            payload = json.loads(row['payload'])
+            protected.update(d['id'] for d in payload.get('documents', []))
+            for packet in payload.get('packets', []):
+                if isinstance(packet, dict):
+                    protected.update(d['id'] for d in packet.get('documents', []))
         return [r for r in candidates if r['id'] not in protected]
 
     def cleanup(self, days):
         with self.connect() as c:
             c.execute('BEGIN IMMEDIATE')
             # Re-evaluate under the write lock, rather than trusting a stale preview.
-            rows = self.cleanup_preview(days)
+            rows = self.cleanup_preview(days, _conn=c)
             for row in rows:
                 c.execute('UPDATE documents SET body=NULL,cleaned_at=? WHERE id=? AND protected=0', (utcnow(), row['id']))
                 c.execute('INSERT INTO audits(action,target,detail,created_at) VALUES (?,?,?,?)',

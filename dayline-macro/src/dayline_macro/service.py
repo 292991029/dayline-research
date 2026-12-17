@@ -272,13 +272,16 @@ class Service:
                             raise
                         continue
                     for attempt in range(2):
+                        quarantined = self.settings.data / 'quarantine' / ident
+                        prefix = packet['snapshot_id'][:16] + '-*.json'
+                        before_quarantine = set(quarantined.glob(prefix)) if quarantined.is_dir() else set()
                         try:
                             self._extract(task, packet, ds, check)
                             break
                         except MacroError as exc:
-                            quarantined = (self.settings.data / 'quarantine' / ident)
+                            after_quarantine = set(quarantined.glob(prefix)) if quarantined.is_dir() else set()
                             can_retry = (attempt == 0 and count + 1 < self.settings.budget['max_chat_calls_per_run']
-                                         and any(quarantined.glob(packet['snapshot_id'][:16] + '-*.json')))
+                                         and bool(after_quarantine - before_quarantine))
                             if can_retry:
                                 packet = {**packet, 'validation_feedback': str(exc)}
                                 continue
@@ -339,7 +342,14 @@ class Service:
                             except MacroError:
                                 # Stop on budget exhaustion/auth failures instead of silently doing more work.
                                 raise
-                        self.store.add_document(source['scope'], title, url, body, item.get('date'), coverage)
+                        raw_date = item.get('date')
+                        published_at = None
+                        if raw_date:
+                            try:
+                                published_at = timestamp(raw_date)
+                            except MacroError:
+                                published_at = None
+                        self.store.add_document(source['scope'], title, url, body, published_at, coverage)
                         count += 1
                     detail = f'检索返回{len(results)}项，保存{count}份正文；不代表完整覆盖'
                 else:
@@ -370,7 +380,10 @@ class Service:
             items = root.findall('.//item') + root.findall('.//{http://www.w3.org/2005/Atom}entry')
             if not items:
                 raise MacroError('XML 中没有可识别的 RSS/Atom 条目。')
+            from urllib.parse import urljoin
+
             count = 0
+            last_error = None
             for item in items[:8]:
                 def field(name):
                     return item.findtext(name) or item.findtext('{http://www.w3.org/2005/Atom}' + name) or ''
@@ -382,6 +395,7 @@ class Service:
                 body = field('description') or field('summary') or field('content')
                 if not body or not link:
                     continue
+                link = urljoin(source['target'], link.strip())
                 published = field('pubDate') or field('published') or field('updated')
                 parsed = None
                 if published:
@@ -394,8 +408,15 @@ class Service:
                         except (ValueError, TypeError):
                             pass
                 _, body = html_body(body)
-                self.store.add_document(source['scope'], title, link, body, parsed, 'snippet')
-                count += 1
+                if not body.strip():
+                    continue
+                try:
+                    self.store.add_document(source['scope'], title, link, body, parsed, 'snippet')
+                    count += 1
+                except MacroError as exc:
+                    last_error = exc
+            if not count and last_error is not None:
+                raise last_error
             return count
         if content_type == 'text/html':
             title, body = html_body(raw)

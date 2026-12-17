@@ -31,16 +31,16 @@ def model():
 class StoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.path=Path(self.tmp.name); self.reg=Registry(self.path/'state'); self.reg.create('demo')
+        self.path=Path(self.tmp.name); self.reg=Registry(self.path/'state'); self.reg.create('demo',template=TEMPLATE)
         self.p=self.reg.folder('demo')
 
     def test_protocol_mutation_and_new_version(self):
         self.reg.freeze('demo',dict(schema_version=1,template=TEMPLATE,experiment_id='demo',frozen_at='fixture'))
         write(self.p/'protocol.json',{'changed':True})
         with self.assertRaisesRegex(ValueError,'摘要'): self.reg.protocol('demo')
-        self.reg.create('new',parent='demo')
+        self.reg.create('new',parent='demo',template=TEMPLATE)
         self.assertEqual(self.reg.experiment('new')['parent_id'],'demo')
-        with self.assertRaises(ValueError): self.reg.create('../escaped')
+        with self.assertRaises(ValueError): self.reg.create('../escaped',template=TEMPLATE)
 
     def test_cross_process_lock_and_reserved_budget(self):
         script=('import sys;from pathlib import Path;'
@@ -245,8 +245,8 @@ class ForwardTests(unittest.TestCase):
                 return {d:dict(open=100.,close=100.,reference=100.,volume=1e6,capacity=100000.,
                                unsupported=False,adj_open=100.,adj_close=100.,cash_div=0.,bonus_ratio=0.) for d in self.calendar}
 
-        with tempfile.TemporaryDirectory(prefix='.phase3-test-',dir=project) as t:
-            reg=Registry(Path(t)); reg.create('fixture'); p=reg.folder('fixture')
+        with tempfile.TemporaryDirectory(prefix='dayline-phase3-test-') as t:
+            reg=Registry(Path(t)); reg.create('fixture',template=TEMPLATE); p=reg.folder('fixture')
             write(p/'reference/model.json',official)
             c=dict(protocol_hash='fixture',model_hash=digest(contender),frozen_at=t0.isoformat(),
                    manifest_hash='fixture',version='phase3_fixture')
@@ -287,8 +287,8 @@ class ForwardTests(unittest.TestCase):
 class VersionTests(unittest.TestCase):
     def test_isolated_activation_gate_and_roundtrip(self):
         # A short workspace path also works on Windows hosts without long paths enabled.
-        with tempfile.TemporaryDirectory(prefix='.phase3-test-',dir=Path(__file__).resolve().parents[1]) as t:
-            project=Path(t); reg=Registry(project/'var/research/model_experiments'); reg.create('fixture')
+        with tempfile.TemporaryDirectory(prefix='dayline-phase3-test-') as t:
+            project=Path(t); reg=Registry(project/'var/research/model_experiments'); reg.create('fixture',template=TEMPLATE)
             p=reg.folder('fixture'); baseline='alpha_h20_fixture_base'; version='alpha_h20_phase3_fixture'
             feat=sha(Path(features.__file__))
             for v,folder in [(baseline,runtime.release_path(project,baseline)),(version,p/'models'/version)]:

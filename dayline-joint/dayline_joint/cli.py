@@ -99,11 +99,23 @@ def parser():
     catchup = sub.add_parser('catch-up')
     catchup.add_argument('--through', required=True)
     gui = sub.add_parser('gui')
-    gui.add_argument('--home', action='store_true', help='打开 Dayline 训练与复盘首页')
+    gui.add_argument('--home', action='store_true', help='在 Dayline 统一工作台打开训练')
+    rev = sub.add_parser('review-week', help='只读核对本地研究周报和来源')
+    rev.add_argument('--week')
+    reg = sub.add_parser('register-week', help='追加本地研究周报，不生成或发送策略单')
+    reg.add_argument('input', type=Path)
     return p
 
 
 def dispatch(a):
+    if a.command in ('review-week', 'register-week'):
+        from . import research_week
+        if a.command == 'register-week':
+            return research_week.register(a.project, json.loads(a.input.read_bytes()))
+        result = research_week.verify(a.project, a.week)
+        if result is None:
+            raise ValueError('指定周没有已登记的本地研究周报')
+        return result
     tech = a.project / 'dayline-research'
     macro = macro_path(a.project / 'dayline-macro')
     if a.command == 'check':
@@ -234,7 +246,7 @@ def main():
     a = parser().parse_args()
     log = None
     record = None
-    if a.command not in {'check', 'verify', 'gui'}:
+    if a.command not in {'check', 'verify', 'gui', 'review-week', 'register-week'}:
         run_id = uuid4().hex
         log = a.data / 'runs' / (run_id + '.json')
         record = {'run_id': run_id, 'command': a.command,

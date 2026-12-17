@@ -371,8 +371,14 @@ class Tracking:
             used_ids.update(fid for h in hypotheses for key in ('support', 'counter') for fid in h['payload'][key])
             if profile:
                 used_ids.update(profile['payload']['evidence'])
-            for fid in used_ids:
-                _protect(conn, confirmed_by_id.get(fid) or evidence_fact(conn, fid))
+            for fid in sorted(used_ids):
+                fact = confirmed_by_id.get(fid)
+                if not fact:
+                    fact = evidence_fact(conn, fid)
+                    if fact:
+                        confirmed_by_id[fid] = fact
+                        confirmed.append(fact)
+                _protect(conn, fact)
             review_queue = []
             for result in results:
                 if result['status'] not in ACTIONABLE:

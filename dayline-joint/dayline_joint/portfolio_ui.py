@@ -1,5 +1,7 @@
 """Direct entry for the joint desk's dated holdings snapshots."""
-from PySide6.QtCore import QDate, Qt
+import re
+
+from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
@@ -36,7 +38,7 @@ class HoldingDialog(QDialog):
         self.market.setEnabled(not row)
         self.security = QLineEdit(symbol)
         self.security.setPlaceholderText('六位代码，也可粘贴带市场的代码')
-        self.security.setMaxLength(9)
+        self.security.setMaxLength(16)
         self.security.setReadOnly(bool(row))
         security_field = QWidget()
         security_line = QHBoxLayout(security_field)
@@ -67,7 +69,9 @@ class HoldingDialog(QDialog):
 
     def save(self):
         code = self.security.text().strip().lower()
-        if '.' not in code:
+        if re.fullmatch(r'(sh|sz)\d{6}', code):
+            code = f'{code[:2]}.{code[2:]}'
+        elif '.' not in code:
             code = f'{self.market.currentData()}.{code}'
         try:
             save_manual_holding(self.parentWidget().store, self.account.text(), self.day.date().toString('yyyy-MM-dd'),
@@ -80,6 +84,8 @@ class HoldingDialog(QDialog):
 
 
 class PortfolioPanel(QWidget):
+    changed = Signal()
+
     def __init__(self, joint):
         super().__init__()
         self.joint = joint
@@ -176,6 +182,7 @@ class PortfolioPanel(QWidget):
             self.refresh()
             self.account.setEditText(dialog.account.text().strip())
             self.display()
+            self.changed.emit()
 
     def edit(self):
         index = self.table.currentRow()

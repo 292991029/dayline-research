@@ -4,20 +4,14 @@ import csv
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-import sys
 
-from .adapters import technical_rows
+from .adapters import infer_technical, source_imports, technical_rows
 from .evening_protocol import FIXED, model_contract
 from .store import CHINA, SECURITY, clock, digest, envelope, moment, write_bundle
 
 
-def technical_source():
-    return Path(__file__).resolve().parents[2] / 'dayline-research' / 'src'
-
-
 def market_readiness(tech, session):
-    sys.path.insert(0, str(technical_source()))
-    try:
+    with source_imports(tech):
         from dayline_research.desktop.paths import market_paths
         from dayline_research.desktop.freshness import read_version
         source_root, folders = market_paths(tech)
@@ -52,8 +46,6 @@ def market_readiness(tech, session):
                     readiness_fingerprint=digest(fingerprints),
                     corporate_action_file_present=fingerprints['corporate_actions'] is not None,
                     historical_candidate_gaps_checked_by='H20_full_inference')
-    finally:
-        sys.path.pop(0)
 
 
 def file_version(path):
@@ -65,12 +57,7 @@ def file_version(path):
 
 
 def technical_export(tech, output):
-    sys.path.insert(0, str(technical_source()))
-    try:
-        from dayline_research.research.alpha.runtime import infer
-        result = infer(tech, record=False, include_momentum=True)
-    finally:
-        sys.path.pop(0)
+    result = infer_technical(tech)
     rows = technical_rows(result)
     ident = digest(dict(model=result['model_sha256'], inputs=result['source_digest'],
                         generated_at=result['generated_at'], rows=rows))
@@ -206,6 +193,12 @@ def import_records(store, path, account, as_of, *, commit, executions=False, com
         kind = 'evening_holdings'
         body = dict(account_alias=account, position_as_of=as_of, positions=rows,
                     scope_complete=complete, currency='CNY', source='user_csv')
+        existing = [
+            (prior_key, prior_body) for prior_key, prior_body, _ in store.records(kind)
+            if prior_body['account_alias'] == account and prior_body['position_as_of'] == as_of
+        ]
+        if existing and existing[-1][1]['positions'] != rows:
+            body['supersedes'] = existing[-1][0]
     key = digest(body)
     if expected_id and expected_id != key:
         raise ValueError('导入内容已变化，请重新预览')

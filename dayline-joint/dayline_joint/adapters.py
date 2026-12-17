@@ -1,12 +1,24 @@
 """Read original versioned records. Project code is imported only on explicit actions."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
+import math
 from pathlib import Path
 import sqlite3
 import sys
 import tomllib
 
-from .store import digest, envelope, moment, write_bundle
+from .store import digest, envelope, write_bundle
+
+
+@contextmanager
+def source_imports(*projects):
+    sources = [str(Path(project).resolve() / 'src') for project in projects]
+    sys.path[:0] = sources
+    try:
+        yield
+    finally:
+        for source in sources:
+            sys.path.remove(source)
 
 
 def technical_rows(data):
@@ -24,6 +36,7 @@ def technical_rows(data):
         model_hash = row.get('model_sha256')
         if not model_hash and version == data['model_version']:
             model_hash = data['model_sha256']
+        momentum = row.get('joint_momentum')
         rows.append(dict(security=row['code'], kind=row.get('kind') or (
             'stock' if not probability else 'unknown'), session=row.get('as_of', data['as_of']),
             horizon=horizon, unit='probability' if probability else 'return_fraction',
@@ -31,62 +44,45 @@ def technical_rows(data):
             value=value, status=status, reason=row.get('reason'), model_version=version,
             model_sha256=model_hash, input_digest=data['source_digest'],
             group=row.get('group'), rank=row.get('rank'), group_size=row.get('group_size'),
-            momentum=row.get('joint_momentum'), source_kind=data['record_kind'],
+            momentum=None if isinstance(momentum, float) and not math.isfinite(momentum) else momentum,
+            source_kind=data['record_kind'],
             source_forward_eligible=data.get('forward_eligible', False)))
     return rows
 
 
-def export_technical(project, out, *, record=None, securities=None, progress=lambda s: None):
-    if record:
-        data = json.loads(Path(record).read_bytes())
-    else:
-        project = Path(project)
-        sys.path.insert(0, str(project / 'src'))
-        try:
-            # Call the official runtime and capture its baseline feature through a
-            # scoped wrapper in this process, preserving its entire pool and formula.
-            from dayline_research.research.alpha import runtime
+def infer_technical(project, *, securities=None, progress=lambda s: None):
+    project = Path(project)
+    with source_imports(project):
+        from dayline_research.research.alpha import runtime
+
+        if securities:
             from dayline_research.desktop.service import candidates
-            import pandas as pd
-            momentum = {}
-            original = runtime.score_frames
 
-            def capture(*args, **kwargs):
-                ranked, excluded = original(*args, **kwargs)
-                if 'M' in ranked:
-                    momentum.update(zip(ranked['code'], ranked['M']))
-                return ranked, excluded
+            resolved = []
+            for code in securities:
+                code = code.strip()
+                if '.' in code:
+                    resolved.append(code)
+                    continue
+                matches = candidates(project, code)
+                if len(matches) != 1:
+                    raise ValueError(f'{code} 需指定市场代码')
+                resolved.append(matches[0]['id'])
+            securities = resolved
+        data = runtime.infer(project, instruments=securities, progress=progress,
+                             record=False, include_momentum=True)
+        legacy_rows = [row for row in data['rows'] if row.get('is_probability')]
+        if legacy_rows and data['model_version'] != runtime.LEGACY:
+            # Mixed results carry the H20 fingerprint at envelope level only.
+            old_hash = runtime.sha(project / 'var/research/longonly_v1/final_models.json')
+            for row in legacy_rows:
+                row['model_sha256'] = old_hash
+    return data
 
-            if securities:
-                securities = [s.strip() for s in securities]
-                resolved = []
-                for s in securities:
-                    if '.' in s:
-                        resolved.append(s)
-                    else:
-                        matches = candidates(project, s)
-                        if len(matches) != 1:
-                            raise ValueError(f'{s} 需指定市场代码')
-                        resolved.append(matches[0]['id'])
-                securities = resolved
-            runtime.score_frames = capture
-            try:
-                data = runtime.infer(project, instruments=securities, progress=progress, record=False)
-            finally:
-                runtime.score_frames = original
-            legacy_rows = [r for r in data['rows'] if r.get('is_probability')]
-            if legacy_rows and data['model_version'] != runtime.LEGACY:
-                # Runtime's mixed envelope carries the H20 hash at top level.
-                old_path = project / 'var/research/longonly_v1/final_models.json'
-                old_hash = runtime.sha(old_path)
-                for row in legacy_rows:
-                    row['model_sha256'] = old_hash
-            for row in data['rows']:
-                row['kind'] = 'stock' if not row.get('is_probability', data.get('is_probability')) else 'unknown'
-                if row['code'] in momentum and pd.notna(momentum[row['code']]):
-                    row['joint_momentum'] = float(momentum[row['code']])
-        finally:
-            sys.path.pop(0)
+
+def export_technical(project, out, *, record=None, securities=None, progress=lambda s: None):
+    data = (json.loads(Path(record).read_bytes()) if record else
+            infer_technical(project, securities=securities, progress=progress))
     rows = technical_rows(data)
     if record and securities:
         allowed = set(securities)

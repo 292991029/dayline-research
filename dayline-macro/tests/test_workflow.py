@@ -591,6 +591,48 @@ class Workflow(unittest.TestCase):
             self.assertNotIn('import dayline_research', source)
             self.assertNotIn('research.sqlite3', source)
 
+    def test_quarantined_entries_reads_actual_quarantine_files(self):
+        from dayline_macro.number_review import quarantined_entries
+
+        self.document()
+        bad = lambda packet: {
+            'facts': [{'kind': 'state', 'key': 'order', 'title': '订单金额', 'statement': '公司披露订单金额。',
+                       'value': '100', 'unit': '', 'effective_at': None,
+                       'citations': [{'source_id': packet['documents'][0]['id'], 'quote': '订单金额为人民币100万元'}]}],
+            'analysis': [], 'questions': []}
+
+        class BadDS(DeepSeek):
+            def extract(self, packet):
+                return bad(packet)
+
+        self.service.ds_factory = BadDS
+        task = self.service.queue('extract', 'global')
+        with self.assertRaises(MacroError):
+            self.service.run(task)
+        entries, errors = quarantined_entries(self.store, task)
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0]['id'].startswith('quarantine:'))
+        self.assertTrue(entries[0]['missing_time'])
+        self.assertTrue(errors)
+
+    def test_cleanup_protects_pending_extract_packet_documents(self):
+        doc_id = self.document()
+        old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec='seconds')
+        with self.store.connect() as c:
+            c.execute('UPDATE documents SET fetched_at=?, verified_at=? WHERE id=?', (old, old, doc_id))
+        self.service.queue('extract', 'global')
+        self.assertEqual(self.store.cleanup_preview(14), [])
+        self.assertEqual(self.store.cleanup(14), 0)
+
+    def test_deepseek_uses_configured_base_url_without_doubling_v1(self):
+        settings = replace(self.settings, deepseek=dict(self.settings.deepseek, base_url='https://api.deepseek.com/v1'))
+        task = self.store.enqueue('collect', 'global', {})
+        self.store.claim(task, 60)
+        http = HTTP(self.store, settings, task, lambda: 30, opener=self.opener)
+        ds = DeepSeek(settings, http)
+        ds.search('测试', 'global')
+        self.assertEqual(self.opener.calls[-1], 'https://api.deepseek.com/v1/tools/search')
+
 
 if __name__ == '__main__':
     unittest.main()
